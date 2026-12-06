@@ -16,7 +16,7 @@ import (
 
 var ErrCancelled = errors.New("cancelled")
 
-var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][^ ]+)?`)
+var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][^ ]+)?|devel\+[0-9a-f]+(?:-[A-Za-z0-9]+)*`)
 
 func KnownDirs(home string) []string {
 	return []string{
@@ -143,22 +143,44 @@ type Result struct {
 	Before, After string
 	Dry           bool
 	Cancelled     bool
+	Skipped       bool
 }
 
 func (r Result) OK() bool { return r.Code == 0 && r.Err == nil && !r.Cancelled }
 
-func (r Result) Change(label string) string {
+type Outcome int
+
+const (
+	OutcomeRan Outcome = iota
+	OutcomeUpdated
+	OutcomeCurrent
+	OutcomeFailed
+	OutcomeSkipped
+)
+
+func (r Result) Outcome() Outcome {
 	switch {
 	case !r.OK():
-		return fmt.Sprintf("%s update failed (exit %d).", label, r.Code)
-	case r.After == "":
-		return label + " ran (no version to compare)."
-	case r.Before == r.After:
-		return fmt.Sprintf("%s already at v%s.", label, r.After)
-	case r.Before == "":
-		return fmt.Sprintf("%s updated to v%s.", label, r.After)
+		return OutcomeFailed
+	case r.Before != "" && r.After != "" && r.Before != r.After:
+		return OutcomeUpdated
+	case r.After != "" && (r.Before == "" || r.Before == r.After):
+		return OutcomeCurrent
 	default:
+		return OutcomeRan
+	}
+}
+
+func (r Result) Change(label string) string {
+	switch r.Outcome() {
+	case OutcomeFailed:
+		return fmt.Sprintf("%s update failed (exit %d).", label, r.Code)
+	case OutcomeUpdated:
 		return fmt.Sprintf("%s updated from v%s to v%s.", label, r.Before, r.After)
+	case OutcomeCurrent:
+		return fmt.Sprintf("%s already at v%s.", label, r.After)
+	default:
+		return label + " ran (no version to compare)."
 	}
 }
 

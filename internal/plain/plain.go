@@ -13,6 +13,14 @@ import (
 	"github.com/edheltzel/aup/internal/runner"
 )
 
+const (
+	markUpdated = "32"
+	markCurrent = "33"
+	markFailed  = "31"
+	markSkipped = "90"
+	markVersion = "1"
+)
+
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[^\[\]()*+]`)
 
 const maxHeld = 1024
@@ -107,34 +115,61 @@ func (p *Printer) Done(_ int, t runner.Task, r runner.Result) {
 		fmt.Fprintf(p.Log, "%s exit %d\n", t.Label, r.Code)
 	}
 	fmt.Fprintln(p.Out)
-	if !r.OK() {
-		fmt.Fprint(p.Out, p.Paint("31", r.Change(t.Label)+"\n"))
-		return
+	fmt.Fprint(p.Out, p.Paint(RGB(t.Color), t.Label)+p.detail(r)+"\n")
+}
+
+func (p *Printer) reportLine(t runner.Task, r runner.Result) string {
+	mark, code := "·", markSkipped
+	switch {
+	case r.Skipped:
+		mark, code = "·", markSkipped
+	case r.Outcome() == runner.OutcomeUpdated || r.Outcome() == runner.OutcomeRan:
+		mark, code = "✓", markUpdated
+	case r.Outcome() == runner.OutcomeCurrent:
+		mark, code = "–", markCurrent
+	case r.Outcome() == runner.OutcomeFailed:
+		mark, code = "✗", markFailed
 	}
-	msg := r.Change(t.Label)
-	fmt.Fprint(p.Out, p.Paint(RGB(t.Color), msg+"\n"))
+	return p.Paint(code, mark) + " " + p.Paint(RGB(t.Color), t.Label) + p.detail(r) + "\n"
+}
+
+func (p *Printer) detail(r runner.Result) string {
+	var body string
+	switch r.Outcome() {
+	case runner.OutcomeFailed:
+		body = fmt.Sprintf(" update failed (exit %d).", r.Code)
+	case runner.OutcomeUpdated:
+		body = fmt.Sprintf(" updated from %s to %s.", p.version(r.Before), p.version(r.After))
+	case runner.OutcomeCurrent:
+		body = fmt.Sprintf(" already at %s.", p.version(r.After))
+	default:
+		body = " ran (no version to compare)."
+		if r.Skipped {
+			body = " skipped (not installed)."
+		}
+	}
+	return p.Paint(markVersion, body)
+}
+
+func (p *Printer) version(v string) string {
+	return p.Paint("97", "v"+v)
 }
 
 func (p *Printer) Finish(plan runner.Plan, s runner.Summary, failed int, dry bool) {
 	var report []string
 	if !dry {
 		for i, t := range plan.Tasks {
-			r := s.Results[i]
-			code := RGB(t.Color)
-			if !r.OK() {
-				code = "31"
-			}
-			report = append(report, p.Paint(code, r.Change(t.Label)))
+			report = append(report, p.reportLine(t, s.Results[i]))
 		}
 	}
 	missing := plan.Skipped()
 	if len(report) > 0 || len(missing) > 0 {
 		fmt.Fprint(p.Out, "\n"+rule+"\nUpdate report\n"+rule+"\n")
 		for _, line := range report {
-			fmt.Fprintln(p.Out, line)
+			fmt.Fprint(p.Out, line)
 		}
 		for _, label := range missing {
-			fmt.Fprint(p.Out, p.Paint("90", label+" skipped (not installed).\n"))
+			fmt.Fprint(p.Out, p.reportLine(runner.Task{Step: config.Step{Label: label}}, runner.Result{Skipped: true}))
 		}
 	}
 	verb := "updated"
