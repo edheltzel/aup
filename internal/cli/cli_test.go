@@ -97,7 +97,7 @@ func TestFailureDoesNotStopLaterSteps(t *testing.T) {
 	if _, err := os.Stat(marker); err != nil {
 		t.Fatalf("later step did not run: %q", out)
 	}
-	if code != 1 || !strings.Contains(out, "Bad update failed (exit 3).") || !strings.Contains(out, "Good already at v1.2.3.") {
+	if code != 1 || !strings.Contains(out, "Bad update failed (exit 3).") || !strings.Contains(out, "Good already at") || !strings.Contains(out, "v1.2.3") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
 }
@@ -312,7 +312,7 @@ func TestReportShowsVersionChange(t *testing.T) {
 		t.Fatalf("no report: %q", out)
 	}
 	rep := out[i:]
-	for _, want := range []string{"Up updated from v1.0.0 to v1.2.0.", "Same already at v3.0.0.", "Bad update failed (exit 4).", "Ghost skipped (not installed)."} {
+	for _, want := range []string{"Up updated from", "v1.0.0", "v1.2.0", "Same already at", "v3.0.0", "Bad update failed (exit 4).", "Ghost skipped (not installed)."} {
 		if !strings.Contains(rep, want) {
 			t.Fatalf("%q missing from report %q", want, rep)
 		}

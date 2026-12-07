@@ -2,7 +2,8 @@
 # Each [[step]] runs in order. A step runs only when both binary and installed are on PATH.
 #
 # label        required  name shown in the output
-# color        required  hex colour for the label, like "B392D7"
+# color        required  hex colour for the label, like "9D8CFF". Leave green, red, and amber free:
+#                        the report uses those for updated, failed, and already current.
 # binary       required  command to run
 # args         optional  string ("update --all") or list (["update", "--all"])
 # installed    optional  command that proves the tool is installed; defaults to binary
@@ -22,14 +23,14 @@ close_after = "10s"
 
 [[step]]
 label = "Claude Code"
-color = "D97757"
+color = "FF8C6B"
 binary = "claude"
 version = "claude"
 args = "update"
 
 [[step]]
 label = "Codex"
-color = "10A37F"
+color = "5BA8FF"
 binary = "brew"
 installed = "codex"
 version = "codex"
@@ -38,7 +39,7 @@ timeout = "10m"
 
 [[step]]
 label = "Gemini CLI"
-color = "4796E3"
+color = "6EC8E0"
 binary = "bun"
 installed = "gemini"
 version = "gemini"

@@ -4,7 +4,7 @@ Update every installed agent harness (or any tool with an update command) in one
 
 - Steps run in order from a TOML config. A step whose command is not installed is skipped.
 - A failed step never stops the next one. The exit code is 1 when any step failed.
-- On a terminal you get a live TUI: a step list with spinners, the running step's output, a progress bar, and a summary table. Off a terminal, under `CI`, with `TERM=dumb`, or with `--plain`, you get plain line output.
+- On a terminal you get a live TUI: a step list with spinners, the running step's output, a progress bar, and a summary table. Off a terminal, under `CI`, with `TERM=dumb`, or with `--plain`, you get plain line output. The report marks a step that changed with a green check, one already current with an amber dash, and a failure in red. The name keeps its own colour and the version is shown in white, so the three read apart.
 - Every run is logged, without colour codes, to `~/.local/state/aup/last.log`.
 
 ## Install
@@ -54,7 +54,7 @@ Looked up in this order: `--config`, `$AUP_CONFIG`, `$XDG_CONFIG_HOME/aup/config
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `label` | yes | Name shown in the output |
-| `color` | yes | Hex colour for the label |
+| `color` | yes | Hex colour for the label. Leave green, red, and amber free: the report uses those for updated, failed, and already current |
 | `binary` | yes | Command to run |
 | `args` | no | String or list |
 | `installed` | no | Command that proves the tool is installed; defaults to `binary` |

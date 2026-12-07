@@ -438,10 +438,12 @@ func (m *Model) mark(r row) (string, string) {
 		return m.spin.View(), faint.Render(clock(m.now.Sub(r.began).Round(time.Second)))
 	case succeeded:
 		note := ""
-		if r.result.After != "" && r.result.Before != r.result.After && r.result.Before != "" {
+		switch r.result.Outcome() {
+		case runner.OutcomeUpdated:
 			note = r.result.Before + "\u2192" + r.result.After
-		} else if r.result.After != "" {
+		case runner.OutcomeCurrent:
 			note = r.result.After
+			return warn.Render("\u2013"), versionText.Render(" " + note + " ")
 		}
 		return okStyle.Render("\u2713"), faint.Render(note)
 	case failed:
@@ -476,13 +478,15 @@ func (m *Model) summary(ok, bad, skip int) string {
 		res, ver := "", ""
 		switch r.status {
 		case succeeded:
-			res = okStyle.Render("updated")
-			switch {
-			case r.result.After == "":
-			case r.result.Before == "" || r.result.Before == r.result.After:
-				ver = r.result.After
+			switch r.result.Outcome() {
+			case runner.OutcomeUpdated:
+				res = okStyle.Render("updated")
+				ver = chip(r.result.Before) + " \u2192 " + chip(r.result.After)
+			case runner.OutcomeCurrent:
+				res = warn.Render("current")
+				ver = chip(r.result.After)
 			default:
-				ver = r.result.Before + " \u2192 " + r.result.After
+				res = okStyle.Render("ran")
 			}
 		case failed:
 			res = badStyle.Render(fmt.Sprintf("failed (exit %d)", r.result.Code))
@@ -509,6 +513,13 @@ func (m *Model) summary(ok, bad, skip int) string {
 		parts = append(parts, faint.Render(fmt.Sprintf(" closing in %ds, any key to stay", max(left, 0))))
 	}
 	return lipgloss.NewStyle().Height(m.paneHeight()).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
+}
+
+func chip(v string) string {
+	if v == "" {
+		return ""
+	}
+	return versionText.Render(" v" + v + " ")
 }
 
 func clock(d time.Duration) string {

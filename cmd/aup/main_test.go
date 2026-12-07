@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 )
 
@@ -83,8 +84,11 @@ func TestTUIRunEndToEnd(t *testing.T) {
 		t.Fatalf("exit err=%v\n%q", err, out.String())
 	}
 	wait("Update report")
-	for _, want := range []string{"Good already at v2.0.0.", "Bad update failed (exit 5).", "Ghost skipped (not installed)."} {
-		wait(want)
+	plain := ansi.Strip(out.String())
+	for _, want := range []string{"Good already at", "v2.0.0", "Bad update failed (exit 5).", "Ghost skipped (not installed)."} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("%q missing from %q", want, plain)
+		}
 	}
 	log, err := os.ReadFile(filepath.Join(home, ".local/state/aup/last.log"))
 	if err != nil {

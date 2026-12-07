@@ -14,6 +14,7 @@ var (
 	okStyle     = lipgloss.NewStyle().Foreground(done)
 	badStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("#FF6B8B"))
 	warn        = lipgloss.NewStyle().Foreground(lipgloss.Color("#F2C55C"))
+	versionText = lipgloss.NewStyle().Foreground(lipgloss.Color("#FFFFFF"))
 	faint       = lipgloss.NewStyle().Foreground(lipgloss.Color("#7A7F99"))
 	border      = lipgloss.Color("#4A4E69")
 	borderStyle = lipgloss.NewStyle().Foreground(border)
