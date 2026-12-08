@@ -2,7 +2,7 @@ package tui
 
 import (
 	"regexp"
-	"strings"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -15,7 +15,9 @@ var (
 
 type screen struct {
 	lines   []string
-	cur     strings.Builder
+	row     int
+	saved   int
+	savedCR bool
 	cr      bool
 	pending []byte
 }
@@ -36,9 +38,12 @@ func (s *screen) Write(p []byte) {
 			switch {
 			case keep:
 				s.text(string(seq))
-			case len(seq) > 2 && seq[1] == '[' && seq[len(seq)-1] == 'K':
-				s.cur.Reset()
-				s.cr = false
+			case len(seq) > 2 && seq[1] == '[':
+				s.csi(seq)
+			case len(seq) == 2 && seq[1] == '7':
+				s.save()
+			case len(seq) == 2 && seq[1] == '8':
+				s.restore()
 			}
 		case b == '\n':
 			s.newline()
@@ -47,10 +52,9 @@ func (s *screen) Write(p []byte) {
 			s.cr = true
 			data = data[1:]
 		case b == '\b':
-			line := s.cur.String()
+			line := s.line()
 			if _, size := utf8.DecodeLastRuneInString(line); size > 0 {
-				s.cur.Reset()
-				s.cur.WriteString(line[:len(line)-size])
+				s.set(line[:len(line)-size])
 			}
 			data = data[1:]
 		case b == '\t':
@@ -98,26 +102,99 @@ func escape(data []byte) (n int, keep, done bool) {
 	}
 }
 
+func (s *screen) csi(seq []byte) {
+	final := seq[len(seq)-1]
+	param := string(seq[2 : len(seq)-1])
+	n, err := strconv.Atoi(param)
+	if err != nil || n < 1 {
+		n = 1
+	}
+	switch final {
+	case 'K':
+		s.set("")
+		s.cr = false
+	case 'A':
+		s.move(-n)
+	case 'B':
+		s.move(n)
+	case 'F':
+		s.move(-n)
+		s.cr = true
+	case 'E':
+		s.move(n)
+		s.cr = true
+	case 'G':
+		if n == 1 {
+			s.cr = true
+		}
+	case 'J':
+		if param == "" || param == "0" {
+			if s.row < len(s.lines) {
+				s.lines = s.lines[:s.row+1]
+			}
+			if s.cr {
+				s.set("")
+				s.cr = false
+			}
+		}
+	case 's':
+		s.save()
+	case 'u':
+		s.restore()
+	}
+}
+
+func (s *screen) save() {
+	s.saved = s.row
+	s.savedCR = s.cr || s.line() == ""
+}
+
+func (s *screen) restore() {
+	s.move(s.saved - s.row)
+	s.cr = s.savedCR
+}
+
+func (s *screen) move(d int) {
+	s.row = max(0, s.row+d)
+}
+
+func (s *screen) line() string {
+	if s.row < len(s.lines) {
+		return s.lines[s.row]
+	}
+	return ""
+}
+
+func (s *screen) set(t string) {
+	for len(s.lines) <= s.row {
+		s.lines = append(s.lines, "")
+	}
+	s.lines[s.row] = t
+}
+
 func (s *screen) text(t string) {
 	if s.cr {
-		s.cur.Reset()
 		s.cr = false
+		s.set(t)
+		return
 	}
-	s.cur.WriteString(t)
+	s.set(s.line() + t)
 }
 
 func (s *screen) newline() {
 	s.cr = false
-	s.lines = append(s.lines, s.cur.String())
-	s.cur.Reset()
+	s.set(s.line())
+	s.row++
 	if over := len(s.lines) - maxLines; over > 0 {
 		s.lines = s.lines[over:]
+		s.row = max(0, s.row-over)
+		s.saved = max(0, s.saved-over)
 	}
 }
 
 func (s *screen) Lines() []string {
-	if s.cur.Len() == 0 {
-		return s.lines
+	if n := len(s.lines); n > 0 && s.row == n-1 && s.lines[n-1] == "" {
+		return s.lines[:n-1]
 	}
-	return append(append([]string(nil), s.lines...), s.cur.String())
+	return s.lines
 }
