@@ -30,8 +30,9 @@ const (
 type StartedMsg struct{ I int }
 
 type OutputMsg struct {
-	I    int
-	Data []byte
+	I          int
+	Data       []byte
+	Rows, Cols int
 }
 
 type DoneMsg struct {
@@ -154,19 +155,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case StartedMsg:
 		r := &m.rows[msg.I]
 		r.status, r.began = running, m.opts.Now()
-		r.out.rows, r.out.cols = m.vp.Height(), m.vp.Width()
 		m.current = msg.I
 		if m.follow {
 			m.sel = msg.I
 		}
 		m.refresh()
 	case OutputMsg:
-		m.rows[msg.I].out.Write(msg.Data)
+		m.rows[msg.I].out.Write(msg.Data, msg.Rows, msg.Cols)
 		if msg.I == m.sel {
 			m.refresh()
 		}
 	case DoneMsg:
 		r := &m.rows[msg.I]
+		r.out.Close()
 		r.result, r.ended = msg.Result, m.opts.Now()
 		r.status = succeeded
 		if !msg.Result.OK() {

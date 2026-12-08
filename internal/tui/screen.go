@@ -10,25 +10,36 @@ import (
 const maxLines = 5000
 
 type screen struct {
-	rows, cols int
-	term       *cvt.Emulator
-	history    []string
+	term    *cvt.Emulator
+	history []string
+	view    []string
+	stale   bool
 }
 
-func (s *screen) Write(p []byte) {
+func (s *screen) Write(p []byte, rows, cols int) {
 	if s.term == nil {
-		s.term = cvt.NewEmulator(orDefault(s.cols, 80), orDefault(s.rows, 24))
+		s.term = cvt.NewEmulator(orDefault(cols, 80), orDefault(rows, 24))
 		s.term.SetScrollbackSize(maxLines)
 		go io.Copy(io.Discard, s.term)
 	}
 	_, _ = s.term.Write(p)
 	sb := s.term.Scrollback()
+	if sb.Len() == 0 {
+		return
+	}
 	for _, line := range sb.Lines() {
 		s.history = append(s.history, trim(line).Render())
 	}
 	sb.Clear()
 	if over := len(s.history) - maxLines; over > 0 {
 		s.history = s.history[over:]
+	}
+	s.stale = true
+}
+
+func (s *screen) Close() {
+	if s.term != nil {
+		_ = s.term.Close()
 	}
 }
 
@@ -43,9 +54,13 @@ func (s *screen) Lines() []string {
 	if s.term == nil {
 		return s.history
 	}
+	if s.stale || len(s.view) < len(s.history) {
+		s.view = append(s.view[:0], s.history...)
+		s.stale = false
+	}
+	s.view = s.view[:len(s.history)]
 	b := s.term.Bounds()
-	var rows []string
-	last := -1
+	last := s.term.CursorPosition().Y - 1
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		line := make(uv.Line, b.Dx())
 		for x := range line {
@@ -55,13 +70,12 @@ func (s *screen) Lines() []string {
 		}
 		line = trim(line)
 		if len(line) > 0 {
-			last = len(rows)
+			last = max(last, y-b.Min.Y)
 		}
-		rows = append(rows, line.Render())
+		s.view = append(s.view, line.Render())
 	}
-	out := make([]string, 0, len(s.history)+last+1)
-	out = append(out, s.history...)
-	return append(out, rows[:last+1]...)
+	s.view = s.view[:len(s.history)+min(last+1, b.Dy())]
+	return s.view
 }
 
 func trim(line uv.Line) uv.Line {

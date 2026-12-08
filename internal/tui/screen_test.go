@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -8,9 +9,9 @@ import (
 )
 
 func lines(cols int, chunks ...string) string {
-	s := screen{rows: 6, cols: cols}
+	var s screen
 	for _, c := range chunks {
-		s.Write([]byte(c))
+		s.Write([]byte(c), 6, cols)
 	}
 	return ansi.Strip(strings.Join(s.Lines(), "|"))
 }
@@ -34,6 +35,7 @@ func TestScreen(t *testing.T) {
 		{"cursor up redraws in place", 20, []string{"done\r\n\u280b a\r\n\u280b b\r\n", "\x1b[2A\x1b[J\u2819 a\r\n\u2819 b\r\n"}, "done|\u2819 a|\u2819 b"},
 		{"spinner frames stay on one line", 20, []string{"x\r\n\u280b work", "\x1b[2K\x1b[G\u2819 work", "\x1b[2K\x1b[G\u2713 work\r\n"}, "x|\u2713 work"},
 		{"cleared status line is hidden", 20, []string{"log\r\nstatus", "\x1b[2K\r"}, "log"},
+		{"completed blank line is kept", 20, []string{"heading\r\n\r\n"}, "heading|"},
 		{"wrapped status redraws without eating the line above", 4, []string{"keep\r\nabcdefgh\r\n", "\x1b[2A\x1b[Jnew\r\n"}, "keep|new"},
 		{"wide character wraps early", 4, []string{"keep\r\nabc\u754cdef\r\n", "\x1b[3A\x1b[Jnew\r\n"}, "keep|new"},
 		{"huge cursor down stays on screen", 20, []string{"a\r\nb\x1b[999999999Bc\r\n"}, "a|b|||| c"},
@@ -46,17 +48,17 @@ func TestScreen(t *testing.T) {
 }
 
 func TestScreenKeepsColour(t *testing.T) {
-	s := screen{rows: 4, cols: 20}
-	s.Write([]byte("\x1b[31mred\x1b[0m\r\n"))
+	var s screen
+	s.Write([]byte("\x1b[31mred\x1b[0m\r\n"), 4, 20)
 	if got := strings.Join(s.Lines(), ""); !strings.Contains(got, "31m") || ansi.Strip(got) != "red" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestScreenKeepsTextScrolledAway(t *testing.T) {
-	s := screen{rows: 3, cols: 20}
+	var s screen
 	for i := range 10 {
-		s.Write([]byte(strings.Repeat("x", i+1) + "\r\n"))
+		s.Write([]byte(strings.Repeat("x", i+1)+"\r\n"), 3, 20)
 	}
 	got := s.Lines()
 	if len(got) != 10 || got[0] != "x" || ansi.Strip(got[9]) != strings.Repeat("x", 10) {
@@ -64,12 +66,36 @@ func TestScreenKeepsTextScrolledAway(t *testing.T) {
 	}
 }
 
-func TestScreenCapsLines(t *testing.T) {
-	s := screen{rows: 4, cols: 20}
-	for range maxLines + 10 {
-		s.Write([]byte("x\r\n"))
+func TestScreenCapsLinesKeepingTheNewest(t *testing.T) {
+	var s screen
+	total := maxLines + 50
+	for i := range total {
+		s.Write([]byte(strconv.Itoa(i)+"\r\n"), 4, 20)
 	}
-	if n := len(s.Lines()); n > maxLines+4 {
-		t.Fatalf("lines=%d", n)
+	got := s.Lines()
+	if len(got) < maxLines || len(got) > maxLines+4 {
+		t.Fatalf("lines=%d", len(got))
+	}
+	first, _ := strconv.Atoi(ansi.Strip(got[0]))
+	for i, l := range got {
+		if ansi.Strip(l) != strconv.Itoa(first+i) {
+			t.Fatalf("line %d = %q want %d", i, l, first+i)
+		}
+	}
+	if ansi.Strip(got[len(got)-1]) != strconv.Itoa(total-1) {
+		t.Fatalf("last=%q", got[len(got)-1])
+	}
+}
+
+func TestScreenRedrawDoesNotTouchHistory(t *testing.T) {
+	var s screen
+	for i := range 20 {
+		s.Write([]byte(strconv.Itoa(i)+"\r\n"), 4, 20)
+	}
+	before := s.Lines()
+	s.Write([]byte("\x1b[2K\rspin"), 4, 20)
+	after := s.Lines()
+	if &before[0] != &after[0] || ansi.Strip(after[len(after)-1]) != "spin" {
+		t.Fatalf("history rebuilt or redraw missing: %q", after)
 	}
 }
