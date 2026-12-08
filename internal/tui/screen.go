@@ -1,123 +1,93 @@
 package tui
 
 import (
-	"regexp"
-	"strings"
-	"unicode/utf8"
+	"io"
+
+	"charm.land/cvt"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 const maxLines = 5000
 
-var (
-	csiRe = regexp.MustCompile(`^\x1b\[([0-9;?]*)([ -/]*)([@-~])`)
-	oscRe = regexp.MustCompile(`^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-)
-
 type screen struct {
-	lines   []string
-	cur     strings.Builder
-	cr      bool
-	pending []byte
+	head    []string
+	term    *cvt.Emulator
+	history []string
+	view    []string
+	stale   bool
 }
 
-func (s *screen) Write(p []byte) {
-	data := append(s.pending, p...)
-	s.pending = nil
-	for len(data) > 0 {
-		switch b := data[0]; {
-		case b == 0x1b:
-			n, keep, done := escape(data)
-			if !done {
-				s.pending = append([]byte(nil), data...)
-				return
-			}
-			seq := data[:n]
-			data = data[n:]
-			switch {
-			case keep:
-				s.text(string(seq))
-			case len(seq) > 2 && seq[1] == '[' && seq[len(seq)-1] == 'K':
-				s.cur.Reset()
-				s.cr = false
-			}
-		case b == '\n':
-			s.newline()
-			data = data[1:]
-		case b == '\r':
-			s.cr = true
-			data = data[1:]
-		case b == '\b':
-			line := s.cur.String()
-			if _, size := utf8.DecodeLastRuneInString(line); size > 0 {
-				s.cur.Reset()
-				s.cur.WriteString(line[:len(line)-size])
-			}
-			data = data[1:]
-		case b == '\t':
-			s.text("    ")
-			data = data[1:]
-		case b < 0x20 || b == 0x7f:
-			data = data[1:]
-		default:
-			r, size := utf8.DecodeRune(data)
-			if r == utf8.RuneError && size <= 1 && !utf8.FullRune(data) {
-				s.pending = append([]byte(nil), data...)
-				return
-			}
-			s.text(string(data[:size]))
-			data = data[size:]
-		}
+func (s *screen) Write(p []byte, rows, cols int) {
+	if s.term == nil {
+		s.term = cvt.NewEmulator(orDefault(cols, 80), orDefault(rows, 24))
+		s.term.SetScrollbackSize(maxLines)
+		go io.Copy(io.Discard, s.term)
+	}
+	_, _ = s.term.Write(p)
+	sb := s.term.Scrollback()
+	if sb.Len() == 0 {
+		return
+	}
+	for _, line := range sb.Lines() {
+		s.history = append(s.history, trim(line).Render())
+	}
+	sb.Clear()
+	if over := len(s.history) - maxLines; over > 0 {
+		s.history = s.history[over:]
+	}
+	s.stale = true
+}
+
+func (s *screen) Close() {
+	if s.term != nil {
+		_ = s.term.Close()
 	}
 }
 
-func escape(data []byte) (n int, keep, done bool) {
-	if len(data) < 2 {
-		return 0, false, false
+func orDefault(v, def int) int {
+	if v > 0 {
+		return v
 	}
-	switch data[1] {
-	case '[':
-		m := csiRe.Find(data)
-		if m == nil {
-			if len(data) > 64 {
-				return 1, false, true
-			}
-			return 0, false, false
-		}
-		return len(m), m[len(m)-1] == 'm', true
-	case ']':
-		m := oscRe.Find(data)
-		if m == nil {
-			if len(data) > 512 {
-				return 1, false, true
-			}
-			return 0, false, false
-		}
-		return len(m), false, true
-	default:
-		return 2, false, true
-	}
-}
-
-func (s *screen) text(t string) {
-	if s.cr {
-		s.cur.Reset()
-		s.cr = false
-	}
-	s.cur.WriteString(t)
-}
-
-func (s *screen) newline() {
-	s.cr = false
-	s.lines = append(s.lines, s.cur.String())
-	s.cur.Reset()
-	if over := len(s.lines) - maxLines; over > 0 {
-		s.lines = s.lines[over:]
-	}
+	return def
 }
 
 func (s *screen) Lines() []string {
-	if s.cur.Len() == 0 {
-		return s.lines
+	prefix := len(s.head) + len(s.history)
+	if s.stale || len(s.view) < prefix {
+		s.view = append(append(s.view[:0], s.head...), s.history...)
+		s.stale = false
 	}
-	return append(append([]string(nil), s.lines...), s.cur.String())
+	s.view = s.view[:prefix]
+	if s.term == nil {
+		return s.view
+	}
+	b := s.term.Bounds()
+	last := s.term.CursorPosition().Y - 1
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		line := make(uv.Line, b.Dx())
+		for x := range line {
+			if c := s.term.CellAt(x, y); c != nil {
+				line[x] = *c
+			}
+		}
+		line = trim(line)
+		if len(line) > 0 {
+			last = max(last, y-b.Min.Y)
+		}
+		s.view = append(s.view, line.Render())
+	}
+	s.view = s.view[:prefix+min(last+1, b.Dy())]
+	return s.view
+}
+
+func trim(line uv.Line) uv.Line {
+	n := len(line)
+	for n > 0 && blank(&line[n-1]) {
+		n--
+	}
+	return line[:n]
+}
+
+func blank(c *uv.Cell) bool {
+	return c.IsZero() || (c.Content == " " || c.Content == "") && c.Style.IsZero() && c.Link.IsZero()
 }

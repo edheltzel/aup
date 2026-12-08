@@ -98,7 +98,7 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 				if b.LogOut != nil {
 					_, _ = b.LogOut.Write(chunk)
 				}
-				b.Program.Send(OutputMsg{I: i, Data: chunk})
+				b.Program.Send(OutputMsg{I: i, Data: chunk, Rows: int(size.Rows), Cols: int(size.Cols)})
 			}
 			if err != nil {
 				return

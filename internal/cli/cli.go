@@ -202,6 +202,7 @@ func runTUI(ctx context.Context, o options, cfg config.Config, plan runner.Plan,
 	}()
 	_, err := prog.Run()
 	abort()
+	model.Close()
 	<-finished
 	if err != nil && !errors.Is(err, tea.ErrProgramKilled) && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(stderr, "aup:", err)
