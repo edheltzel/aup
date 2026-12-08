@@ -16,7 +16,8 @@
 
 ## Local Contracts
 
-- Version control is GitButler (`but`). Work on a branch, push it, open a PR; `master` is the target. Never create native git worktrees.
+- Version control is plain git. Work on a branch, push it, open a PR; `master` is the target.
+- Roborev is off for this repo: do not run roborev reviews before a push.
 - Agent commits use the Atlas-Key identity (`Atlas`, `296298943+Atlas-Key@users.noreply.github.com`, signing key `/Users/ed/.ssh/atlas_signing`), set repo-local for the commit and unset after.
 - Plain mode output is a contract pinned by `internal/cli/cli_test.go`. Change it only on purpose and update those tests.
 - The TUI starts only when stdin and stdout are terminals, `CI` is unset, `TERM` is not `dumb`, and neither `--plain` nor `--dry-run` (without `--tui`) is set.
