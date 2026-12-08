@@ -55,10 +55,10 @@ func TestViewGolden(t *testing.T) {
 	m.start = t0
 	step(m, tea.WindowSizeMsg{Width: 100, Height: 20},
 		StartedMsg{I: 0},
-		OutputMsg{I: 0, Data: []byte("Checking for updates...\nUpdated to 1.5.0\n")},
+		OutputMsg{I: 0, Data: []byte("Checking for updates...\r\nUpdated to 1.5.0\r\n")},
 		DoneMsg{I: 0, Result: runner.Result{Before: "1.4.0", After: "1.5.0"}},
 		StartedMsg{I: 1},
-		OutputMsg{I: 1, Data: []byte("Downloading 2.3.1\r\x1b[32m 80%\x1b[0m")},
+		OutputMsg{I: 1, Data: []byte("Downloading 2.3.1\r\x1b[K\x1b[32m 80%\x1b[0m")},
 	)
 	t.Run("running", func(t *testing.T) { golden.RequireEqual(t, screenText(m)) })
 	step(m,

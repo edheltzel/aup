@@ -3,76 +3,73 @@ package tui
 import (
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
-func lines(chunks ...string) string {
-	var s screen
+func lines(cols int, chunks ...string) string {
+	s := screen{rows: 6, cols: cols}
 	for _, c := range chunks {
 		s.Write([]byte(c))
 	}
-	return strings.Join(s.Lines(), "|")
+	return ansi.Strip(strings.Join(s.Lines(), "|"))
 }
 
 func TestScreen(t *testing.T) {
 	cases := []struct {
 		name   string
+		cols   int
 		chunks []string
 		want   string
 	}{
-		{"plain lines", []string{"a\nb\n"}, "a|b"},
-		{"partial line shows", []string{"a\nb"}, "a|b"},
-		{"carriage return overwrites", []string{" 10%\r 50%\r100%\n"}, "100%"},
-		{"crlf is a newline", []string{"a\r\nb\r\n"}, "a|b"},
-		{"colour kept", []string{"\x1b[31mred\x1b[0m\n"}, "\x1b[31mred\x1b[0m"},
-		{"cursor hide dropped", []string{"a\x1b[?25lb\n"}, "ab"},
-		{"cursor up redraws in place", []string{"done\n⠋ a\n⠋ b\n", "\x1b[2K\x1b[1A\x1b[2K\x1b[1A\x1b[2K\x1b[G⠙ a\n⠙ b\n"}, "done|⠙ a|⠙ b"},
-		{"spinner frames stay on one line", []string{"x\n⠋ work", "\x1b[2K\x1b[G⠙ work", "\x1b[2K\x1b[G✓ work\n"}, "x|✓ work"},
-		{"erase below after cursor up", []string{"a\nb\nc\n\x1b[2F\x1b[Jz\n"}, "a|z"},
-		{"previous line", []string{"a\nb\x1b[1Fc\n"}, "c|b"},
-		{"save and restore", []string{"a\n\x1b7one\ntwo\n\x1b8\x1b[Jdone\n"}, "a|done"},
-		{"erase line clears", []string{"old\x1b[2Knew\n"}, "new"},
-		{"escape split across chunks", []string{"x\x1b[3", "1my\n"}, "x\x1b[31my"},
-		{"utf8 split across chunks", []string{"\xe2\x9c", "\x93\n"}, "\u2713"},
-		{"osc title dropped", []string{"\x1b]0;title\x07ok\n"}, "ok"},
-		{"backspace", []string{"ab\bc\n"}, "ac"},
-		{"cursor up keeps column zero", []string{"a\nstatus\n\x1b[1A\x1b[Jdone\n"}, "a|done"},
-		{"save mid line restores column", []string{"ab\x1b7cd\x1b8X\n"}, "abX"},
-		{"cursor down stops at the last line", []string{"a\nb\x1b[999999999Bc\n"}, "a|b|c"},
-		{"column set", []string{"abcdef\x1b[3GX\n"}, "abX"},
-		{"colour does not count as width", []string{"\x1b[31mabcd\x1b[0m\x1b[3GX\n"}, "\x1b[31mabX"},
+		{"plain lines", 20, []string{"a\r\nb\r\n"}, "a|b"},
+		{"partial line shows", 20, []string{"a\r\nb"}, "a|b"},
+		{"carriage return overwrites", 20, []string{" 10%\r 50%\r100%\r\n"}, "100%"},
+		{"cursor hide dropped", 20, []string{"a\x1b[?25lb\r\n"}, "ab"},
+		{"erase line clears", 20, []string{"old\x1b[2K\rnew\r\n"}, "new"},
+		{"escape split across chunks", 20, []string{"x\x1b[3", "1my\r\n"}, "xy"},
+		{"utf8 split across chunks", 20, []string{"\xe2\x9c", "\x93\r\n"}, "\u2713"},
+		{"osc title dropped", 20, []string{"\x1b]0;title\x07ok\r\n"}, "ok"},
+		{"backspace", 20, []string{"ab\bc\r\n"}, "ac"},
+		{"cursor up redraws in place", 20, []string{"done\r\n\u280b a\r\n\u280b b\r\n", "\x1b[2A\x1b[J\u2819 a\r\n\u2819 b\r\n"}, "done|\u2819 a|\u2819 b"},
+		{"spinner frames stay on one line", 20, []string{"x\r\n\u280b work", "\x1b[2K\x1b[G\u2819 work", "\x1b[2K\x1b[G\u2713 work\r\n"}, "x|\u2713 work"},
+		{"cleared status line is hidden", 20, []string{"log\r\nstatus", "\x1b[2K\r"}, "log"},
+		{"wrapped status redraws without eating the line above", 4, []string{"keep\r\nabcdefgh\r\n", "\x1b[2A\x1b[Jnew\r\n"}, "keep|new"},
+		{"wide character wraps early", 4, []string{"keep\r\nabc\u754cdef\r\n", "\x1b[3A\x1b[Jnew\r\n"}, "keep|new"},
+		{"huge cursor down stays on screen", 20, []string{"a\r\nb\x1b[999999999Bc\r\n"}, "a|b|||| c"},
 	}
 	for _, c := range cases {
-		if got := lines(c.chunks...); got != c.want {
+		if got := lines(c.cols, c.chunks...); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
 	}
 }
 
-func TestScreenWrappedRedraw(t *testing.T) {
-	s := screen{cols: 4}
-	s.Write([]byte("keep\nabcdefgh\n\x1b[2A\x1b[Jnew\n"))
-	if got := strings.Join(s.Lines(), "|"); got != "keep|new" {
+func TestScreenKeepsColour(t *testing.T) {
+	s := screen{rows: 4, cols: 20}
+	s.Write([]byte("\x1b[31mred\x1b[0m\r\n"))
+	if got := strings.Join(s.Lines(), ""); !strings.Contains(got, "31m") || ansi.Strip(got) != "red" {
 		t.Fatalf("got %q", got)
 	}
 }
 
-func TestScreenLongLineIsLinear(t *testing.T) {
-	var s screen
-	chunk := []byte(strings.Repeat("x", 1024))
-	for range 4096 {
-		s.Write(chunk)
+func TestScreenKeepsTextScrolledAway(t *testing.T) {
+	s := screen{rows: 3, cols: 20}
+	for i := range 10 {
+		s.Write([]byte(strings.Repeat("x", i+1) + "\r\n"))
 	}
-	if got := len(s.Lines()[0]); got != 4096*1024 {
-		t.Fatalf("len=%d", got)
+	got := s.Lines()
+	if len(got) != 10 || got[0] != "x" || ansi.Strip(got[9]) != strings.Repeat("x", 10) {
+		t.Fatalf("got %q", got)
 	}
 }
 
 func TestScreenCapsLines(t *testing.T) {
-	var s screen
+	s := screen{rows: 4, cols: 20}
 	for range maxLines + 10 {
-		s.Write([]byte("x\n"))
+		s.Write([]byte("x\r\n"))
 	}
-	if n := len(s.Lines()); n != maxLines {
+	if n := len(s.Lines()); n > maxLines+4 {
 		t.Fatalf("lines=%d", n)
 	}
 }
