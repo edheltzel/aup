@@ -36,14 +36,28 @@ func TestScreen(t *testing.T) {
 		{"spinner frames stay on one line", 20, []string{"x\r\n\u280b work", "\x1b[2K\x1b[G\u2819 work", "\x1b[2K\x1b[G\u2713 work\r\n"}, "x|\u2713 work"},
 		{"cleared status line is hidden", 20, []string{"log\r\nstatus", "\x1b[2K\r"}, "log"},
 		{"completed blank line is kept", 20, []string{"heading\r\n\r\n"}, "heading|"},
-		{"wrapped status redraws without eating the line above", 4, []string{"keep\r\nabcdefgh\r\n", "\x1b[2A\x1b[Jnew\r\n"}, "keep|new"},
-		{"wide character wraps early", 4, []string{"keep\r\nabc\u754cdef\r\n", "\x1b[3A\x1b[Jnew\r\n"}, "keep|new"},
+		{"long status line is cut, not wrapped", 4, []string{"keep\r\nabcdefgh\r\n", "\x1b[1A\x1b[Jnew\r\n"}, "keep|new"},
+		{"wide character is cut, not wrapped", 4, []string{"keep\r\nabc\u754cdef\r\n", "\x1b[1A\x1b[Jnew\r\n"}, "keep|new"},
 		{"huge cursor down stays on screen", 20, []string{"a\r\nb\x1b[999999999Bc\r\n"}, "a|b|||| c"},
 	}
 	for _, c := range cases {
 		if got := lines(c.cols, c.chunks...); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestScreenLongStatusLineRedrawsInPlace(t *testing.T) {
+	var s screen
+	s.Write([]byte("log\r\n"), 6, 20)
+	for i := range 10 {
+		s.Write([]byte("\r\x1b[K"+strconv.Itoa(i)+" Resolving main on https://github.com/org/repo.git"), 6, 20)
+	}
+	if len(s.history) != 0 {
+		t.Fatalf("status redraw pushed %d lines into history", len(s.history))
+	}
+	if got := ansi.Strip(strings.Join(s.Lines(), "|")); got != "log|9 Resolving main ont" {
+		t.Fatalf("got %q", got)
 	}
 }
 
