@@ -99,3 +99,22 @@ func TestScreenRedrawDoesNotTouchHistory(t *testing.T) {
 		t.Fatalf("history rebuilt or redraw missing: %q", after)
 	}
 }
+
+func TestScreenHeadStaysAboveOutput(t *testing.T) {
+	s := screen{head: []string{"warn", ""}}
+	if got := strings.Join(s.Lines(), "|"); got != "warn|" {
+		t.Fatalf("before output: %q", got)
+	}
+	s.Write([]byte("a\r\nb"), 4, 20)
+	if got := ansi.Strip(strings.Join(s.Lines(), "|")); got != "warn||a|b" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestScreenCloseTwiceIsSafe(t *testing.T) {
+	var s screen
+	s.Close()
+	s.Write([]byte("x"), 4, 20)
+	s.Close()
+	s.Close()
+}

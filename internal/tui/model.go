@@ -112,7 +112,11 @@ func New(plan runner.Plan, opts Options) *Model {
 		keys:    newKeys(),
 	}
 	for _, t := range plan.Tasks {
-		m.rows = append(m.rows, row{label: t.Label, color: t.Color, dups: t.Dups})
+		r := row{label: t.Label, color: t.Color, dups: t.Dups}
+		if len(t.Dups) > 0 {
+			r.out.head = []string{warn.Render("warning: installed more than once: " + strings.Join(t.Dups, ", ")), ""}
+		}
+		m.rows = append(m.rows, r)
 	}
 	for _, s := range plan.Missing {
 		m.rows = append(m.rows, row{label: s.Label, color: s.Color, status: skipped})
@@ -290,6 +294,12 @@ func (m *Model) paneHeight() int {
 	return max(m.height-head-2, 6)
 }
 
+func (m *Model) Close() {
+	for i := range m.rows {
+		m.rows[i].out.Close()
+	}
+}
+
 func (m *Model) layout() {
 	body := m.paneHeight() - 3
 	right := max(m.width-m.listWidth()-4, 10)
@@ -310,8 +320,6 @@ func (m *Model) refresh() {
 	switch {
 	case r.status == skipped:
 		content = []string{faint.Render("Not installed. Nothing to run.")}
-	case len(r.dups) > 0:
-		content = append([]string{warn.Render("warning: installed more than once: " + strings.Join(r.dups, ", ")), ""}, r.out.Lines()...)
 	default:
 		content = r.out.Lines()
 	}

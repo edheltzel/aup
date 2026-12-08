@@ -10,6 +10,7 @@ import (
 const maxLines = 5000
 
 type screen struct {
+	head    []string
 	term    *cvt.Emulator
 	history []string
 	view    []string
@@ -51,14 +52,15 @@ func orDefault(v, def int) int {
 }
 
 func (s *screen) Lines() []string {
-	if s.term == nil {
-		return s.history
-	}
-	if s.stale || len(s.view) < len(s.history) {
-		s.view = append(s.view[:0], s.history...)
+	prefix := len(s.head) + len(s.history)
+	if s.stale || len(s.view) < prefix {
+		s.view = append(append(s.view[:0], s.head...), s.history...)
 		s.stale = false
 	}
-	s.view = s.view[:len(s.history)]
+	s.view = s.view[:prefix]
+	if s.term == nil {
+		return s.view
+	}
 	b := s.term.Bounds()
 	last := s.term.CursorPosition().Y - 1
 	for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -74,7 +76,7 @@ func (s *screen) Lines() []string {
 		}
 		s.view = append(s.view, line.Render())
 	}
-	s.view = s.view[:len(s.history)+min(last+1, b.Dy())]
+	s.view = s.view[:prefix+min(last+1, b.Dy())]
 	return s.view
 }
 
