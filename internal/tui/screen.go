@@ -5,6 +5,7 @@ import (
 
 	"charm.land/cvt"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const maxLines = 5000
@@ -21,6 +22,7 @@ func (s *screen) Write(p []byte, rows, cols int) {
 	if s.term == nil {
 		s.term = cvt.NewEmulator(orDefault(cols, 80), orDefault(rows, 24))
 		s.term.SetScrollbackSize(maxLines)
+		_, _ = s.term.Write([]byte(ansi.ResetModeAutoWrap))
 		go io.Copy(io.Discard, s.term)
 	}
 	_, _ = s.term.Write(p)
