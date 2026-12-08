@@ -35,11 +35,35 @@ func TestScreen(t *testing.T) {
 		{"utf8 split across chunks", []string{"\xe2\x9c", "\x93\n"}, "\u2713"},
 		{"osc title dropped", []string{"\x1b]0;title\x07ok\n"}, "ok"},
 		{"backspace", []string{"ab\bc\n"}, "ac"},
+		{"cursor up keeps column zero", []string{"a\nstatus\n\x1b[1A\x1b[Jdone\n"}, "a|done"},
+		{"save mid line restores column", []string{"ab\x1b7cd\x1b8X\n"}, "abX"},
+		{"cursor down stops at the last line", []string{"a\nb\x1b[999999999Bc\n"}, "a|b|c"},
+		{"column set", []string{"abcdef\x1b[3GX\n"}, "abX"},
+		{"colour does not count as width", []string{"\x1b[31mabcd\x1b[0m\x1b[3GX\n"}, "\x1b[31mabX"},
 	}
 	for _, c := range cases {
 		if got := lines(c.chunks...); got != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestScreenWrappedRedraw(t *testing.T) {
+	s := screen{cols: 4}
+	s.Write([]byte("keep\nabcdefgh\n\x1b[2A\x1b[Jnew\n"))
+	if got := strings.Join(s.Lines(), "|"); got != "keep|new" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestScreenLongLineIsLinear(t *testing.T) {
+	var s screen
+	chunk := []byte(strings.Repeat("x", 1024))
+	for range 4096 {
+		s.Write(chunk)
+	}
+	if got := len(s.Lines()[0]); got != 4096*1024 {
+		t.Fatalf("len=%d", got)
 	}
 }
 

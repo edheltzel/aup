@@ -154,6 +154,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case StartedMsg:
 		r := &m.rows[msg.I]
 		r.status, r.began = running, m.opts.Now()
+		r.out.cols = m.vp.Width()
 		m.current = msg.I
 		if m.follow {
 			m.sel = msg.I

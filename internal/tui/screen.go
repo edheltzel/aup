@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 const maxLines = 5000
@@ -14,12 +16,14 @@ var (
 )
 
 type screen struct {
-	lines   []string
-	row     int
-	saved   int
-	savedCR bool
-	cr      bool
-	pending []byte
+	lines    [][]byte
+	row, col int
+	savedRow int
+	savedCol int
+	cols     int
+	view     []string
+	clean    int
+	pending  []byte
 }
 
 func (s *screen) Write(p []byte) {
@@ -37,39 +41,49 @@ func (s *screen) Write(p []byte) {
 			data = data[n:]
 			switch {
 			case keep:
-				s.text(string(seq))
+				s.text(seq)
 			case len(seq) > 2 && seq[1] == '[':
 				s.csi(seq)
 			case len(seq) == 2 && seq[1] == '7':
-				s.save()
+				s.savedRow, s.savedCol = s.row, s.col
 			case len(seq) == 2 && seq[1] == '8':
-				s.restore()
+				s.row, s.col = min(s.savedRow, len(s.lines)), s.savedCol
 			}
 		case b == '\n':
 			s.newline()
 			data = data[1:]
 		case b == '\r':
-			s.cr = true
+			s.col = 0
 			data = data[1:]
 		case b == '\b':
 			line := s.line()
-			if _, size := utf8.DecodeLastRuneInString(line); size > 0 {
-				s.set(line[:len(line)-size])
+			if _, size := utf8.DecodeLastRune(line[:min(s.col, len(line))]); size > 0 {
+				s.col = min(s.col, len(line)) - size
 			}
 			data = data[1:]
 		case b == '\t':
-			s.text("    ")
+			s.text([]byte("    "))
 			data = data[1:]
 		case b < 0x20 || b == 0x7f:
 			data = data[1:]
 		default:
-			r, size := utf8.DecodeRune(data)
-			if r == utf8.RuneError && size <= 1 && !utf8.FullRune(data) {
-				s.pending = append([]byte(nil), data...)
-				return
+			n := 1
+			for n < len(data) && data[n] >= 0x20 && data[n] != 0x7f && data[n] != 0x1b {
+				n++
 			}
-			s.text(string(data[:size]))
-			data = data[size:]
+			if n == len(data) {
+				start := n - 1
+				for start > 0 && n-start < utf8.UTFMax && !utf8.RuneStart(data[start]) {
+					start--
+				}
+				if !utf8.FullRune(data[start:n]) {
+					s.text(data[:start])
+					s.pending = append([]byte(nil), data[start:]...)
+					return
+				}
+			}
+			s.text(data[:n])
+			data = data[n:]
 		}
 	}
 }
@@ -103,98 +117,155 @@ func escape(data []byte) (n int, keep, done bool) {
 }
 
 func (s *screen) csi(seq []byte) {
-	final := seq[len(seq)-1]
 	param := string(seq[2 : len(seq)-1])
 	n, err := strconv.Atoi(param)
 	if err != nil || n < 1 {
 		n = 1
 	}
-	switch final {
+	switch seq[len(seq)-1] {
 	case 'K':
-		s.set("")
-		s.cr = false
-	case 'A':
-		s.move(-n)
-	case 'B':
-		s.move(n)
-	case 'F':
-		s.move(-n)
-		s.cr = true
-	case 'E':
-		s.move(n)
-		s.cr = true
-	case 'G':
-		if n == 1 {
-			s.cr = true
+		if s.row < len(s.lines) {
+			line := s.lines[s.row]
+			if param == "" || param == "0" {
+				line = line[:min(s.col, len(line))]
+			} else {
+				line = line[:0]
+			}
+			s.put(line)
 		}
+	case 'A':
+		s.up(n)
+	case 'B':
+		s.down(n)
+	case 'F':
+		s.up(n)
+		s.col = 0
+	case 'E':
+		s.down(n)
+		s.col = 0
+	case 'G':
+		s.col = offset(s.line(), n-1)
 	case 'J':
-		if param == "" || param == "0" {
-			if s.row < len(s.lines) {
-				s.lines = s.lines[:s.row+1]
-			}
-			if s.cr {
-				s.set("")
-				s.cr = false
-			}
+		if (param == "" || param == "0") && s.row < len(s.lines) {
+			s.lines = s.lines[:s.row+1]
+			s.put(s.lines[s.row][:min(s.col, len(s.lines[s.row]))])
 		}
 	case 's':
-		s.save()
+		s.savedRow, s.savedCol = s.row, s.col
 	case 'u':
-		s.restore()
+		s.row, s.col = min(s.savedRow, len(s.lines)), s.savedCol
 	}
 }
 
-func (s *screen) save() {
-	s.saved = s.row
-	s.savedCR = s.cr || s.line() == ""
+func (s *screen) rows(line []byte) int {
+	if s.cols <= 0 {
+		return 1
+	}
+	return max(1, (ansi.StringWidth(string(line))+s.cols-1)/s.cols)
 }
 
-func (s *screen) restore() {
-	s.move(s.saved - s.row)
-	s.cr = s.savedCR
+func (s *screen) cursor() (sub, x int) {
+	line := s.line()
+	w := ansi.StringWidth(string(line[:min(s.col, len(line))]))
+	if s.cols <= 0 {
+		return 0, w
+	}
+	sub, x = w/s.cols, w%s.cols
+	if sub > 0 && x == 0 && s.col >= len(line) {
+		sub, x = sub-1, s.cols
+	}
+	return sub, x
 }
 
-func (s *screen) move(d int) {
-	s.row = max(0, s.row+d)
+func (s *screen) land(sub, x int) {
+	s.col = offset(s.line(), sub*max(s.cols, 0)+x)
 }
 
-func (s *screen) line() string {
+func (s *screen) up(n int) {
+	sub, x := s.cursor()
+	for n > sub {
+		if s.row == 0 {
+			s.land(0, x)
+			return
+		}
+		n -= sub + 1
+		s.row--
+		sub = s.rows(s.lines[s.row]) - 1
+	}
+	s.land(sub-n, x)
+}
+
+func (s *screen) down(n int) {
+	sub, x := s.cursor()
+	for s.row < len(s.lines) {
+		last := s.rows(s.lines[s.row]) - 1
+		if sub+n <= last {
+			s.land(sub+n, x)
+			return
+		}
+		n -= last - sub + 1
+		s.row++
+		sub = 0
+		if n == 0 {
+			break
+		}
+	}
+	s.land(0, x)
+}
+
+func offset(line []byte, width int) int {
+	var state byte
+	at, w := 0, 0
+	for at < len(line) && w < width {
+		_, cw, n, next := ansi.DecodeSequence(line[at:], state, nil)
+		if cw > 0 && w+cw > width {
+			break
+		}
+		at, w, state = at+n, w+cw, next
+	}
+	return at
+}
+
+func (s *screen) line() []byte {
 	if s.row < len(s.lines) {
 		return s.lines[s.row]
 	}
-	return ""
+	return nil
 }
 
-func (s *screen) set(t string) {
+func (s *screen) put(line []byte) {
 	for len(s.lines) <= s.row {
-		s.lines = append(s.lines, "")
+		s.lines = append(s.lines, nil)
 	}
-	s.lines[s.row] = t
+	s.lines[s.row] = line
+	s.clean = min(s.clean, s.row)
 }
 
-func (s *screen) text(t string) {
-	if s.cr {
-		s.cr = false
-		s.set(t)
-		return
-	}
-	s.set(s.line() + t)
+func (s *screen) text(t []byte) {
+	line := s.line()
+	line = append(line[:min(s.col, len(line))], t...)
+	s.put(line)
+	s.col = len(line)
 }
 
 func (s *screen) newline() {
-	s.cr = false
-	s.set(s.line())
+	s.put(s.line())
 	s.row++
+	s.col = 0
 	if over := len(s.lines) - maxLines; over > 0 {
 		s.lines = s.lines[over:]
+		s.view = s.view[min(over, len(s.view)):]
+		s.clean = max(0, s.clean-over)
 		s.row = max(0, s.row-over)
-		s.saved = max(0, s.saved-over)
+		s.savedRow = max(0, s.savedRow-over)
 	}
 }
 
 func (s *screen) Lines() []string {
-	if n := len(s.lines); n > 0 && s.row == n-1 && s.lines[n-1] == "" {
-		return s.lines[:n-1]
+	s.view = s.view[:min(s.clean, len(s.view), len(s.lines))]
+	for i := len(s.view); i < len(s.lines); i++ {
+		s.view = append(s.view, string(s.lines[i]))
 	}
-	return s.lines
+	s.clean = len(s.lines)
+	return s.view
 }
