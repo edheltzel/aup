@@ -294,8 +294,23 @@ func TestKeysGoToTheStepOnlyWhenItIsShown(t *testing.T) {
 	m.key(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	m.key(tea.KeyPressMsg{Code: 'k', Text: "k"})
 	m.key(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	m.Update(tea.PasteMsg{Content: "pasted"})
 	if strings.Join(got, "|") != "y" || !m.quitting {
 		t.Fatalf("got=%q quitting=%v", got, m.quitting)
+	}
+}
+
+func TestScrollKeysAndPasteOnTheRunningStep(t *testing.T) {
+	var got []string
+	m := New(fixedPlan(), Options{Input: func(p []byte) { got = append(got, string(p)) }})
+	step(m, tea.WindowSizeMsg{Width: 100, Height: 20}, StartedMsg{I: 0})
+	m.key(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m.key(tea.KeyPressMsg{Code: ' ', Text: " "})
+	m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	m.Update(tea.PasteMsg{Content: "yes"})
+	m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if strings.Join(got, "|") != "yes|\r" {
+		t.Fatalf("got=%q", got)
 	}
 }
 
