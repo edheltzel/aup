@@ -259,6 +259,46 @@ func TestBridgeRunsStepOnPTYAndLogsPlainText(t *testing.T) {
 	}
 }
 
+func TestBridgeAnswersAStepPrompt(t *testing.T) {
+	path := script(t, "printf 'Run it? [y/N] '; read a; echo got-$a")
+	plan := runner.Plan{Tasks: []runner.Task{{Step: config.Step{Label: "Ask", Version: "-"}, Path: path}}}
+	rec, log := &recorder{}, &bytes.Buffer{}
+	b := bridge(rec, log)
+	m := New(plan, Options{Input: b.Input})
+	step(m, StartedMsg{I: 0})
+	go func() {
+		for !strings.Contains(rec.output(0), "[y/N]") {
+			time.Sleep(10 * time.Millisecond)
+		}
+		m.key(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		m.key(tea.KeyPressMsg{Code: tea.KeyEnter})
+	}()
+	done := make(chan runner.Summary, 1)
+	go func() { done <- (&runner.Runner{}).Run(context.Background(), plan, b) }()
+	select {
+	case s := <-done:
+		if s.Failed != 0 || !strings.Contains(rec.output(0), "got-y") {
+			t.Fatalf("summary=%+v output=%q", s, rec.output(0))
+		}
+	case <-time.After(10 * time.Second):
+		b.CancelStep()
+		t.Fatalf("step stayed blocked on its prompt: %q", rec.output(0))
+	}
+}
+
+func TestKeysGoToTheStepOnlyWhenItIsShown(t *testing.T) {
+	var got []string
+	m := New(fixedPlan(), Options{Input: func(p []byte) { got = append(got, string(p)) }})
+	step(m, tea.WindowSizeMsg{Width: 100, Height: 20}, StartedMsg{I: 0}, DoneMsg{I: 0}, StartedMsg{I: 1})
+	m.key(tea.KeyPressMsg{Code: 'y', Text: "y"})
+	m.key(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m.key(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	m.key(tea.KeyPressMsg{Code: 'n', Text: "n"})
+	if strings.Join(got, "|") != "y" || !m.quitting {
+		t.Fatalf("got=%q quitting=%v", got, m.quitting)
+	}
+}
+
 func TestBridgeCancelStopsOnlyTheCurrentStep(t *testing.T) {
 	slow := script(t, "echo started; exec sleep 30")
 	fast := script(t, "echo second-ran")

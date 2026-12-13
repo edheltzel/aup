@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"io"
+	"os"
 	"os/exec"
 	"sync"
 
@@ -27,6 +28,7 @@ type Bridge struct {
 
 	mu   sync.Mutex
 	kill func()
+	in   *os.File
 }
 
 func (b *Bridge) Started(i int, t runner.Task) {
@@ -55,9 +57,24 @@ func (b *Bridge) CancelStep() {
 	}
 }
 
+func (b *Bridge) Input(p []byte) {
+	b.mu.Lock()
+	in := b.in
+	b.mu.Unlock()
+	if in != nil {
+		_, _ = in.Write(p)
+	}
+}
+
 func (b *Bridge) setKill(f func()) {
 	b.mu.Lock()
 	b.kill = f
+	b.mu.Unlock()
+}
+
+func (b *Bridge) setInput(f *os.File) {
+	b.mu.Lock()
+	b.in = f
 	b.mu.Unlock()
 }
 
@@ -81,6 +98,8 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		return err
 	}
 	defer f.Close()
+	b.setInput(f)
+	defer b.setInput(nil)
 	var cancelled bool
 	b.setKill(func() {
 		cancelled = true

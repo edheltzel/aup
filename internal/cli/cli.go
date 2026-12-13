@@ -189,7 +189,7 @@ func runTUI(ctx context.Context, o options, cfg config.Config, plan runner.Plan,
 	if len(bad) > 0 {
 		closeAfter = 0
 	}
-	model := tui.New(plan, tui.Options{CancelStep: bridge.CancelStep, Abort: abort, LogPath: tilde(logPath), Size: size, AutoClose: cfg.AutoClose, CloseAfter: closeAfter})
+	model := tui.New(plan, tui.Options{CancelStep: bridge.CancelStep, Abort: abort, Input: bridge.Input, LogPath: tilde(logPath), Size: size, AutoClose: cfg.AutoClose, CloseAfter: closeAfter})
 	prog := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(stdin), tea.WithOutput(stdout))
 	bridge.Program = prog
 	r := &runner.Runner{DryRun: o.dry}

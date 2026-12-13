@@ -54,7 +54,7 @@ type row struct {
 }
 
 type keyMap struct {
-	Up, Down, Follow, Ask, Cancel, Quit, Close key.Binding
+	Up, Down, Follow, Type, Ask, Cancel, Quit, Close key.Binding
 }
 
 func newKeys() keyMap {
@@ -62,6 +62,7 @@ func newKeys() keyMap {
 		Up:     key.NewBinding(key.WithKeys("k", "up"), key.WithHelp("k/\u2191", "prev step")),
 		Down:   key.NewBinding(key.WithKeys("j", "down"), key.WithHelp("j/\u2193", "next step")),
 		Follow: key.NewBinding(key.WithKeys("f"), key.WithHelp("f", "follow")),
+		Type:   key.NewBinding(key.WithKeys("y", "n", "enter"), key.WithHelp("y/n/enter", "answer step")),
 		Ask:    key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel or stop")),
 		Cancel: key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "cancel step")),
 		Quit:   key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
@@ -72,6 +73,7 @@ func newKeys() keyMap {
 type Options struct {
 	CancelStep func()
 	Abort      func()
+	Input      func([]byte)
 	LogPath    string
 	Size       *Size
 	Now        func() time.Time
@@ -239,9 +241,30 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		m.refresh()
 	default:
+		if p := keyBytes(msg); p != nil && m.current >= 0 && m.sel == m.current && m.opts.Input != nil {
+			m.opts.Input(p)
+			return nil
+		}
 		var cmd tea.Cmd
 		m.vp, cmd = m.vp.Update(msg)
 		return cmd
+	}
+	return nil
+}
+
+func keyBytes(msg tea.KeyPressMsg) []byte {
+	switch msg.String() {
+	case "enter":
+		return []byte("\r")
+	case "backspace":
+		return []byte{0x7f}
+	case "tab":
+		return []byte("\t")
+	case "ctrl+d":
+		return []byte{0x04}
+	}
+	if msg.Text != "" && msg.Mod&(tea.ModCtrl|tea.ModAlt) == 0 {
+		return []byte(msg.Text)
 	}
 	return nil
 }
@@ -305,6 +328,7 @@ func (m *Model) layout() {
 	right := max(m.width-m.listWidth()-4, 10)
 	m.vp.SetWidth(right)
 	m.vp.SetHeight(body)
+	m.help.SetWidth(m.width - 1)
 	if m.opts.Size != nil {
 		m.opts.Size.Set(body, right)
 	}
@@ -378,7 +402,7 @@ func (m *Model) render() string {
 		pct = float64(finished) / float64(m.tasks)
 	}
 	bar := m.meter(pct)
-	keys := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Follow, m.keys.Ask, m.keys.Cancel, m.keys.Quit}
+	keys := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Follow, m.keys.Type, m.keys.Ask, m.keys.Cancel, m.keys.Quit}
 	switch {
 	case m.done:
 		keys = []key.Binding{m.keys.Close}
