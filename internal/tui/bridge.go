@@ -27,7 +27,51 @@ type Bridge struct {
 
 	mu   sync.Mutex
 	kill func()
-	in   chan []byte
+	in   *inbox
+}
+
+type inbox struct {
+	mu   sync.Mutex
+	buf  [][]byte
+	wake chan struct{}
+	stop chan struct{}
+}
+
+func newInbox() *inbox {
+	return &inbox{wake: make(chan struct{}, 1), stop: make(chan struct{})}
+}
+
+func (q *inbox) put(p []byte) {
+	q.mu.Lock()
+	q.buf = append(q.buf, p)
+	q.mu.Unlock()
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *inbox) take() [][]byte {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	buf := q.buf
+	q.buf = nil
+	return buf
+}
+
+func (q *inbox) feed(w io.Writer) {
+	for {
+		select {
+		case <-q.wake:
+		case <-q.stop:
+			return
+		}
+		for _, p := range q.take() {
+			if _, err := w.Write(p); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (b *Bridge) Started(i int, t runner.Task) {
@@ -58,13 +102,10 @@ func (b *Bridge) CancelStep() {
 
 func (b *Bridge) Input(p []byte) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.in == nil {
-		return
-	}
-	select {
-	case b.in <- p:
-	default:
+	in := b.in
+	b.mu.Unlock()
+	if in != nil {
+		in.put(p)
 	}
 }
 
@@ -74,7 +115,7 @@ func (b *Bridge) setKill(f func()) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) setInput(f chan []byte) {
+func (b *Bridge) setInput(f *inbox) {
 	b.mu.Lock()
 	b.in = f
 	b.mu.Unlock()
@@ -85,16 +126,6 @@ func (b *Bridge) interactive(_ context.Context, cmd *exec.Cmd) error {
 	ch := make(chan error, 1)
 	b.Program.Send(execMsg{cmd: cmd, result: ch})
 	return <-ch
-}
-
-func feed(w io.Writer, in <-chan []byte) {
-	for p := range in {
-		if _, err := w.Write(p); err != nil {
-			break
-		}
-	}
-	for range in {
-	}
 }
 
 func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
@@ -110,12 +141,12 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		return err
 	}
 	defer f.Close()
-	in := make(chan []byte, 256)
-	go feed(f, in)
+	in := newInbox()
+	go in.feed(f)
 	b.setInput(in)
 	defer func() {
 		b.setInput(nil)
-		close(in)
+		close(in.stop)
 	}()
 	var cancelled bool
 	b.setKill(func() {

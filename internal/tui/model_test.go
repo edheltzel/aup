@@ -315,7 +315,7 @@ func TestScrollKeysAndPasteOnTheRunningStep(t *testing.T) {
 }
 
 func TestBigPasteDoesNotBlockWhenTheStepIgnoresInput(t *testing.T) {
-	path := script(t, "echo started; exec sleep 30")
+	path := script(t, "stty raw -echo; echo started; exec sleep 30")
 	plan := runner.Plan{Tasks: []runner.Task{{Step: config.Step{Label: "Deaf", Version: "-"}, Path: path}}}
 	rec, log := &recorder{}, &bytes.Buffer{}
 	b := bridge(rec, log)
