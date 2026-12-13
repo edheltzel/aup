@@ -17,4 +17,4 @@
 │                                 ││                                                               │
 ╰─────────────────────────────────╯╰───────────────────────────────────────────────────────────────╯
  ━━━━━━━━━━━━━━━━━━━━━━━░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  25%
- k/↑ prev step • j/↓ next step • f follow • y/n/enter answer step • esc cancel or stop …
+ k/↑ prev step • j/↓ next step • f follow • esc cancel or stop • ctrl+c cancel step • q quit
