@@ -198,6 +198,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			msg.result <- err
 			return nil
 		})
+	case tea.PasteMsg:
+		if !m.done && !m.asking && m.typing() {
+			m.opts.Input([]byte(msg.Content))
+		}
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
 	}
@@ -241,7 +245,8 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		m.refresh()
 	default:
-		if p := keyBytes(msg); p != nil && m.current >= 0 && m.sel == m.current && m.opts.Input != nil {
+		vk := m.vp.KeyMap
+		if p := keyBytes(msg); p != nil && m.typing() && !key.Matches(msg, vk.PageDown, vk.PageUp, vk.HalfPageDown, vk.HalfPageUp, vk.Left, vk.Right) {
 			m.opts.Input(p)
 			return nil
 		}
@@ -252,6 +257,10 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
+func (m *Model) typing() bool {
+	return m.current >= 0 && m.sel == m.current && m.opts.Input != nil
+}
+
 func keyBytes(msg tea.KeyPressMsg) []byte {
 	switch msg.String() {
 	case "enter":
@@ -260,8 +269,6 @@ func keyBytes(msg tea.KeyPressMsg) []byte {
 		return []byte{0x7f}
 	case "tab":
 		return []byte("\t")
-	case "ctrl+d":
-		return []byte{0x04}
 	}
 	if msg.Text != "" && msg.Mod&(tea.ModCtrl|tea.ModAlt) == 0 {
 		return []byte(msg.Text)
@@ -402,7 +409,10 @@ func (m *Model) render() string {
 		pct = float64(finished) / float64(m.tasks)
 	}
 	bar := m.meter(pct)
-	keys := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Follow, m.keys.Type, m.keys.Ask, m.keys.Cancel, m.keys.Quit}
+	keys := []key.Binding{m.keys.Up, m.keys.Down, m.keys.Follow, m.keys.Ask, m.keys.Cancel, m.keys.Quit}
+	if m.typing() {
+		keys = append(keys, m.keys.Type)
+	}
 	switch {
 	case m.done:
 		keys = []key.Binding{m.keys.Close}
