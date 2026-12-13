@@ -314,6 +314,40 @@ func TestScrollKeysAndPasteOnTheRunningStep(t *testing.T) {
 	}
 }
 
+func TestBigPasteDoesNotBlockWhenTheStepIgnoresInput(t *testing.T) {
+	path := script(t, "echo started; exec sleep 30")
+	plan := runner.Plan{Tasks: []runner.Task{{Step: config.Step{Label: "Deaf", Version: "-"}, Path: path}}}
+	rec, log := &recorder{}, &bytes.Buffer{}
+	b := bridge(rec, log)
+	done := make(chan struct{})
+	go func() {
+		(&runner.Runner{}).Run(context.Background(), plan, b)
+		close(done)
+	}()
+	for !strings.Contains(rec.output(0), "started") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	sent := make(chan struct{})
+	go func() {
+		chunk := bytes.Repeat([]byte("x"), 64*1024)
+		for range 64 {
+			b.Input(chunk)
+		}
+		close(sent)
+	}()
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Input blocked on a step that does not read")
+	}
+	b.CancelStep()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("step did not stop after cancel")
+	}
+}
+
 func TestBridgeCancelStopsOnlyTheCurrentStep(t *testing.T) {
 	slow := script(t, "echo started; exec sleep 30")
 	fast := script(t, "echo second-ran")

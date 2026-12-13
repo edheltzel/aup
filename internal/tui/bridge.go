@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"io"
-	"os"
 	"os/exec"
 	"sync"
 
@@ -28,7 +27,7 @@ type Bridge struct {
 
 	mu   sync.Mutex
 	kill func()
-	in   *os.File
+	in   chan []byte
 }
 
 func (b *Bridge) Started(i int, t runner.Task) {
@@ -59,10 +58,13 @@ func (b *Bridge) CancelStep() {
 
 func (b *Bridge) Input(p []byte) {
 	b.mu.Lock()
-	in := b.in
-	b.mu.Unlock()
-	if in != nil {
-		_, _ = in.Write(p)
+	defer b.mu.Unlock()
+	if b.in == nil {
+		return
+	}
+	select {
+	case b.in <- p:
+	default:
 	}
 }
 
@@ -72,7 +74,7 @@ func (b *Bridge) setKill(f func()) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) setInput(f *os.File) {
+func (b *Bridge) setInput(f chan []byte) {
 	b.mu.Lock()
 	b.in = f
 	b.mu.Unlock()
@@ -83,6 +85,16 @@ func (b *Bridge) interactive(_ context.Context, cmd *exec.Cmd) error {
 	ch := make(chan error, 1)
 	b.Program.Send(execMsg{cmd: cmd, result: ch})
 	return <-ch
+}
+
+func feed(w io.Writer, in <-chan []byte) {
+	for p := range in {
+		if _, err := w.Write(p); err != nil {
+			break
+		}
+	}
+	for range in {
+	}
 }
 
 func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
@@ -98,8 +110,13 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		return err
 	}
 	defer f.Close()
-	b.setInput(f)
-	defer b.setInput(nil)
+	in := make(chan []byte, 256)
+	go feed(f, in)
+	b.setInput(in)
+	defer func() {
+		b.setInput(nil)
+		close(in)
+	}()
 	var cancelled bool
 	b.setKill(func() {
 		cancelled = true
