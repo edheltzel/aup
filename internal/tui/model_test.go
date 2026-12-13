@@ -315,7 +315,7 @@ func TestScrollKeysAndPasteOnTheRunningStep(t *testing.T) {
 }
 
 func TestBigPasteDoesNotBlockWhenTheStepIgnoresInput(t *testing.T) {
-	path := script(t, "stty raw -echo; echo started; exec sleep 30")
+	path := script(t, "stty raw -echo && echo started && exec sleep 30")
 	plan := runner.Plan{Tasks: []runner.Task{{Step: config.Step{Label: "Deaf", Version: "-"}, Path: path}}}
 	rec, log := &recorder{}, &bytes.Buffer{}
 	b := bridge(rec, log)
@@ -324,8 +324,11 @@ func TestBigPasteDoesNotBlockWhenTheStepIgnoresInput(t *testing.T) {
 		(&runner.Runner{}).Run(context.Background(), plan, b)
 		close(done)
 	}()
-	for !strings.Contains(rec.output(0), "started") {
-		time.Sleep(10 * time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(rec.output(0), "started"); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			b.CancelStep()
+			t.Fatalf("step never reached raw mode: %q", rec.output(0))
+		}
 	}
 	sent := make(chan struct{})
 	go func() {
