@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"io"
-	"os"
 	"os/exec"
 	"sync"
 
@@ -28,7 +27,51 @@ type Bridge struct {
 
 	mu   sync.Mutex
 	kill func()
-	in   *os.File
+	in   *inbox
+}
+
+type inbox struct {
+	mu   sync.Mutex
+	buf  [][]byte
+	wake chan struct{}
+	stop chan struct{}
+}
+
+func newInbox() *inbox {
+	return &inbox{wake: make(chan struct{}, 1), stop: make(chan struct{})}
+}
+
+func (q *inbox) put(p []byte) {
+	q.mu.Lock()
+	q.buf = append(q.buf, p)
+	q.mu.Unlock()
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (q *inbox) take() [][]byte {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	buf := q.buf
+	q.buf = nil
+	return buf
+}
+
+func (q *inbox) feed(w io.Writer) {
+	for {
+		select {
+		case <-q.wake:
+		case <-q.stop:
+			return
+		}
+		for _, p := range q.take() {
+			if _, err := w.Write(p); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (b *Bridge) Started(i int, t runner.Task) {
@@ -62,7 +105,7 @@ func (b *Bridge) Input(p []byte) {
 	in := b.in
 	b.mu.Unlock()
 	if in != nil {
-		_, _ = in.Write(p)
+		in.put(p)
 	}
 }
 
@@ -72,7 +115,7 @@ func (b *Bridge) setKill(f func()) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) setInput(f *os.File) {
+func (b *Bridge) setInput(f *inbox) {
 	b.mu.Lock()
 	b.in = f
 	b.mu.Unlock()
@@ -98,8 +141,13 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		return err
 	}
 	defer f.Close()
-	b.setInput(f)
-	defer b.setInput(nil)
+	in := newInbox()
+	go in.feed(f)
+	b.setInput(in)
+	defer func() {
+		b.setInput(nil)
+		close(in.stop)
+	}()
 	var cancelled bool
 	b.setKill(func() {
 		cancelled = true
