@@ -2,6 +2,7 @@ package plain
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os/exec"
@@ -21,7 +22,7 @@ const (
 	markVersion = "1"
 )
 
-var ansiRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[^\[\]()*+]`)
+var ansiRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)|\x1b[()*+][0-9A-Za-z]|\x1b[^\[\]()*+\r\n]`)
 
 const maxHeld = 1024
 
@@ -34,7 +35,7 @@ func (s *Stripper) Write(p []byte) (int, error) {
 	out := ansiRe.ReplaceAll(append(s.held, p...), nil)
 	s.held = nil
 	if i := bytes.IndexByte(out, 0x1b); i >= 0 {
-		if len(out)-i <= maxHeld {
+		if len(out)-i <= maxHeld && !bytes.ContainsAny(out[i:], "\r\n") {
 			s.held = append([]byte(nil), out[i:]...)
 			out = out[:i]
 		} else {
@@ -89,7 +90,7 @@ func (p *Printer) Begin(plan runner.Plan, bad []config.RowError) {
 	}
 }
 
-func (p *Printer) Started(_ int, t runner.Task) {
+func (p *Printer) Started(_ int, t runner.Task, _ context.CancelFunc) {
 	fmt.Fprintln(p.Out)
 	if len(t.Dups) > 0 {
 		fmt.Fprint(p.Out, p.Paint("33", fmt.Sprintf("warning: %s is installed more than once: %s\n", t.Binary, strings.Join(t.Dups, ", "))))
@@ -130,7 +131,13 @@ func (p *Printer) reportLine(t runner.Task, r runner.Result) string {
 	case r.Outcome() == runner.OutcomeFailed:
 		mark, code = "✗", markFailed
 	}
-	return p.Paint(code, mark) + " " + p.Paint(RGB(t.Color), t.Label) + p.detail(r) + "\n"
+	line := p.Paint(code, mark) + " " + p.Paint(RGB(t.Color), t.Label) + p.detail(r)
+	if r.Err != nil {
+		line += " " + r.Err.Error()
+	} else if r.Cancelled {
+		line += " Cancelled."
+	}
+	return line + "\n"
 }
 
 func (p *Printer) detail(r runner.Result) string {

@@ -3,10 +3,14 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -370,5 +374,148 @@ func TestBridgeCancelStopsOnlyTheCurrentStep(t *testing.T) {
 	s := (&runner.Runner{}).Run(context.Background(), plan, b)
 	if time.Since(start) > 10*time.Second || !s.Results[0].Cancelled || !s.Results[1].OK() || !strings.Contains(rec.output(1), "second-ran") {
 		t.Fatalf("results=%+v", s.Results)
+	}
+}
+
+func TestBridgeDoesNotWaitForInheritedTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		timeout    time.Duration
+		code       int
+	}{
+		{"success", "exit 0", 0, 0},
+		{"failure", "exit 7", 0, 7},
+		{"timeout", "wait", 150 * time.Millisecond, 124},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := script(t, "trap '' HUP; sleep 3 & echo $!; echo final-output; "+tc.body)
+			plan := runner.Plan{Tasks: []runner.Task{
+				{Step: config.Step{Label: "Wrapper", Version: "-", Timeout: tc.timeout}, Path: path},
+				{Step: config.Step{Label: "Next", Version: "-"}, Path: script(t, "echo next-ran")},
+			}}
+			rec := &recorder{}
+			start := time.Now()
+			s := (&runner.Runner{}).Run(t.Context(), plan, bridge(rec, &bytes.Buffer{}))
+			if time.Since(start) > 2*time.Second || s.Results[0].Code != tc.code || !strings.Contains(rec.output(0), "final-output") || !strings.Contains(rec.output(1), "next-ran") {
+				t.Fatalf("elapsed=%s results=%+v output=%q next=%q", time.Since(start), s.Results, rec.output(0), rec.output(1))
+			}
+			if tc.code == 124 {
+				pid, err := strconv.Atoi(strings.Fields(rec.output(0))[0])
+				if err != nil || pid <= 0 {
+					t.Fatalf("missing child PID: %q", rec.output(0))
+				}
+				for deadline := time.Now().Add(time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("child is still running after the wrapper timed out")
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCancelDuringVersionCheck(t *testing.T) {
+	dir := t.TempDir()
+	check := script(t, `touch "`+dir+`/checking"; exec sleep 2`)
+	plan := runner.Plan{Tasks: []runner.Task{
+		{Step: config.Step{Label: "Check", Version: check}, Path: script(t, "echo should-not-run; exit 3")},
+		{Step: config.Step{Label: "Next", Version: "-"}, Path: script(t, "echo next-ran")},
+	}}
+	rec := &recorder{}
+	b := bridge(rec, &bytes.Buffer{})
+	done := make(chan runner.Summary, 1)
+	go func() { done <- (&runner.Runner{}).Run(t.Context(), plan, b) }()
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "checking")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("version check never started")
+		}
+	}
+	b.CancelStep()
+	s := <-done
+	if !s.Results[0].Cancelled || rec.output(0) != "" || !strings.Contains(rec.output(1), "next-ran") {
+		t.Fatalf("results=%+v output=%q next=%q", s.Results, rec.output(0), rec.output(1))
+	}
+}
+
+func TestInteractiveQuitWithoutCallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rec := &recorder{}
+	b := bridge(rec, &bytes.Buffer{})
+	done := make(chan error, 1)
+	go func() { done <- b.interactive(ctx, exec.CommandContext(ctx, "true")) }()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		rec.mu.Lock()
+		rec.msgs[0].(*execMsg).result <- context.Canceled
+		rec.mu.Unlock()
+		t.Fatal("quit waited for a callback from a closed TUI")
+	}
+}
+
+func TestSummaryExplainsFailuresAfterOtherStepsRun(t *testing.T) {
+	m := New(fixedPlan(), Options{})
+	defer m.Close()
+	step(m, tea.WindowSizeMsg{Width: 100, Height: 24},
+		StartedMsg{I: 0}, OutputMsg{I: 0, Data: []byte("starting\r\n\x1b[31mregistry denied\x1b[0m\r\n\r\n")},
+		DoneMsg{I: 0, Result: runner.Result{Code: 3}},
+		StartedMsg{I: 1}, DoneMsg{I: 1, Result: runner.Result{Code: 124, Err: errors.New("timed out after 10s")}},
+		StartedMsg{I: 2}, DoneMsg{I: 2, Result: runner.Result{Code: 127, Err: errors.New("permission denied")}},
+		StartedMsg{I: 3}, DoneMsg{I: 3}, FinishedMsg{})
+	view := string(screenText(m))
+	for _, want := range []string{"registry denied", "timed out after 10s", "permission denied", "1 updated, 3 failed, 1 skipped."} {
+		if !strings.Contains(view, want) {
+			t.Errorf("missing %q:\n%s", want, view)
+		}
+	}
+}
+
+func TestReviewEarlierErrorFromSummary(t *testing.T) {
+	m := New(fixedPlan(), Options{})
+	defer m.Close()
+	tab := tea.KeyPressMsg{Code: tea.KeyTab}
+	step(m, StartedMsg{I: 0}, OutputMsg{I: 0, Data: []byte("package locked\r\ncleaning up\r\n")},
+		DoneMsg{I: 0, Result: runner.Result{Code: 1}},
+		StartedMsg{I: 1}, OutputMsg{I: 1, Data: []byte("second completed\r\n")}, DoneMsg{I: 1},
+		FinishedMsg{}, tab)
+	if view := string(screenText(m)); !strings.Contains(view, "package locked") {
+		t.Fatalf("cannot inspect the failed update after a later success:\n%s", view)
+	}
+	step(m, tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if view := string(screenText(m)); !strings.Contains(view, "second completed") {
+		t.Fatalf("cannot select the next step:\n%s", view)
+	}
+	step(m, tab)
+	if view := string(screenText(m)); !strings.Contains(view, "1 updated, 1 failed") {
+		t.Fatalf("cannot return to the summary:\n%s", view)
+	}
+}
+
+func TestLongPlanKeepsActiveStepAndSummaryReachable(t *testing.T) {
+	p := fixedPlan()
+	for range 4 {
+		p.Tasks = append(p.Tasks, p.Tasks...)
+	}
+	p.Tasks[len(p.Tasks)-1].Label = "Last tool"
+	m := New(p, Options{})
+	step(m, tea.WindowSizeMsg{Width: 80, Height: 18}, StartedMsg{I: len(p.Tasks) - 1})
+	if view := string(screenText(m)); strings.Count(view, "\n") > 18 || !strings.Contains(view, "Last tool") {
+		t.Errorf("active step lost in %d lines", strings.Count(view, "\n"))
+	}
+	step(m, DoneMsg{I: len(p.Tasks) - 1, Result: runner.Result{Code: 9}}, FinishedMsg{})
+	for range 10 {
+		m.key(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	}
+	if view := string(screenText(m)); strings.Count(view, "\n") > 18 || !strings.Contains(view, "Last tool") || !strings.Contains(view, "1 failed") || !strings.Contains(view, "close") {
+		t.Fatalf("summary not reachable in %d lines", strings.Count(view, "\n"))
 	}
 }

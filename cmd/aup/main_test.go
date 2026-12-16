@@ -7,8 +7,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,8 +54,58 @@ func TestTUIRunEndToEnd(t *testing.T) {
 	}
 	write(filepath.Join(tools, "aup-good"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'good 2.0.0'; exit; fi\ntest -t 1 && echo good-on-a-tty\n", 0o755)
 	write(filepath.Join(tools, "aup-bad"), "#!/bin/sh\necho bad-output; exit 5\n", 0o755)
+	write(filepath.Join(tools, "aup-wrapper"), `#!/bin/sh
+sh -c 'echo reader-ready; read answer </dev/tty' &
+echo $! > "$HOME/reader.pid"
+wait
+`, 0o755)
+	write(filepath.Join(tools, "aup-ask"), `#!/bin/sh
+test -t 0 && test -t 1 && test -t 2 || exit 9
+echo 'Confirm upgrade?'
+read answer
+test "$answer" = confirm-test || exit 8
+printf '\033[31mregistry rejected upgrade\033[0m\n' >&2
+exit 6
+`, 0o755)
 	cfg := filepath.Join(home, "config.toml")
-	write(cfg, "[[step]]\nlabel = \"Good\"\ncolor = \"5FD7A7\"\nbinary = \"aup-good\"\nversion = \"aup-good\"\nargs = \"update\"\n\n[[step]]\nlabel = \"Bad\"\ncolor = \"FF6B8B\"\nbinary = \"aup-bad\"\nargs = \"update\"\n\n[[step]]\nlabel = \"Ghost\"\ncolor = \"FFFFFF\"\nbinary = \"aup-not-installed\"\n", 0o644)
+	write(cfg, `[[step]]
+label = "Good"
+color = "5FD7A7"
+binary = "aup-good"
+version = "aup-good"
+args = "update"
+
+[[step]]
+label = "Bad"
+color = "FF6B8B"
+binary = "aup-bad"
+args = "update"
+
+[[step]]
+label = "Ghost"
+color = "FFFFFF"
+binary = "aup-not-installed"
+
+[[step]]
+label = "Invalid"
+color = "FFFFFF"
+binary = "aup-good"
+timeout = "soon"
+
+[[step]]
+label = "Wrapper"
+color = "ABCDEF"
+binary = "aup-wrapper"
+interactive = true
+timeout = "500ms"
+
+[[step]]
+label = "Prompt"
+color = "FF6B8B"
+binary = "aup-ask"
+interactive = true
+timeout = "5s"
+`, 0o644)
 
 	cmd := exec.Command(bin, "--config", cfg)
 	cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+tools+":/bin:/usr/bin", "CI=", "TERM=xterm-256color", "NO_COLOR=")
@@ -74,7 +126,32 @@ func TestTUIRunEndToEnd(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	}
-	wait("1 updated, 1 failed, 1 skipped.")
+	wait("reader-ready")
+	wait("Confirm upgrade?")
+	data, err := os.ReadFile(filepath.Join(home, "reader.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 1 {
+		t.Fatalf("invalid reader pid: %q", data)
+	}
+	if syscall.Kill(pid, 0) == nil {
+		state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+		if err == nil && !strings.HasPrefix(strings.TrimSpace(string(state)), "Z") {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("interactive reader survived timeout and can steal the next prompt: %s", state)
+		}
+	}
+	if _, err := f.Write([]byte("confirm-test\r")); err != nil {
+		t.Fatal(err)
+	}
+	wait("failed, 1 skipped.")
+	for _, want := range []string{"1 updated, 4 failed, 1 skipped.", "step 4: timeout must be a duration", "bad-output", "Wrapper: timed out after 500ms", "Prompt last output: registry rejected upgrade"} {
+		if !strings.Contains(ansi.Strip(out.String()), want) {
+			t.Errorf("summary missing %q", want)
+		}
+	}
 	if _, err := f.Write([]byte("\r")); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +162,7 @@ func TestTUIRunEndToEnd(t *testing.T) {
 	}
 	wait("Update report")
 	plain := ansi.Strip(out.String())
-	for _, want := range []string{"Good already at", "v2.0.0", "Bad update failed (exit 5).", "Ghost skipped (not installed)."} {
+	for _, want := range []string{"Good already at", "v2.0.0", "Bad update failed (exit 5).", "Prompt update failed (exit 6).", "Ghost skipped (not installed)."} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("%q missing from %q", want, plain)
 		}
@@ -94,7 +171,10 @@ func TestTUIRunEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"good-on-a-tty", "bad-output", "Bad update failed (exit 5).", "1 updated, 1 failed, 1 skipped."} {
+	if strings.Contains(string(log), "confirm-test") {
+		t.Fatal("log captured interactive input")
+	}
+	for _, want := range []string{"good-on-a-tty", "bad-output", "Bad update failed (exit 5).", "1 updated, 4 failed, 1 skipped.", "registry rejected upgrade"} {
 		if !strings.Contains(string(log), want) {
 			t.Fatalf("%q missing from log %q", want, log)
 		}

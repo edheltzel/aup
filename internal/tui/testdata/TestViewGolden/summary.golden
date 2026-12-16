@@ -1,4 +1,5 @@
  aup  agent harness updater                                                               4/4  00:42
+Claude Code last output: 80%
 ╭─────────────┬─────────────────┬─────────────────────╮
 │ Step        │ Result          │ Version             │
 ├─────────────┼─────────────────┼─────────────────────┤
@@ -8,13 +9,12 @@
 │ Amp         │ cancelled       │                     │
 │ Grok        │ not installed   │                     │
 ╰─────────────┴─────────────────┴─────────────────────╯
+
+
+
+
+
  2 updated, 2 failed, 1 skipped.
  log: ~/.local/state/aup/last.log
-
-
-
-
-
-
  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100%
- enter close
+ enter close • tab review output

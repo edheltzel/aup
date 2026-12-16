@@ -25,6 +25,19 @@ func TestStripperHandlesSplitAndCharsetEscapes(t *testing.T) {
 	}
 }
 
+func TestLogKeepsFailureAfterTerminalControls(t *testing.T) {
+	var log bytes.Buffer
+	s := &Stripper{W: &log}
+	for _, part := range []string{"\x1b[38:2::255:0:0mdenied\x1b[0m\n", "\x1b[", "\nTool update failed (exit 3).\n"} {
+		if _, err := s.Write([]byte(part)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := log.String(); !strings.Contains(got, "denied") || !strings.Contains(got, "Tool update failed") || strings.Contains(got, "\x1b") {
+		t.Fatalf("log lost the failure: %q", got)
+	}
+}
+
 func TestReportKeepsVersionBold(t *testing.T) {
 	var out bytes.Buffer
 	p := &Printer{Out: &out, Color: true}
