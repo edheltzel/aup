@@ -127,6 +127,12 @@ func execute(ctx context.Context, o options, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	if o.only != "" && !runner.Has(steps, o.only) {
+		for _, row := range bad {
+			if strings.EqualFold(row.Label, o.only) {
+				fmt.Fprintf(stderr, "aup: %s: %s\n", o.only, row)
+				return 1
+			}
+		}
 		fmt.Fprintf(stderr, "aup: no step named %q\n", o.only)
 		return 1
 	}
@@ -185,11 +191,10 @@ func runTUI(ctx context.Context, o options, cfg config.Config, plan runner.Plan,
 	defer abort()
 	size := &tui.Size{}
 	bridge := &tui.Bridge{Log: logger, LogOut: logOut, Size: size}
-	closeAfter := cfg.CloseAfter
-	if len(bad) > 0 {
-		closeAfter = 0
-	}
-	model := tui.New(plan, tui.Options{CancelStep: bridge.CancelStep, Abort: abort, Input: bridge.Input, LogPath: tilde(logPath), Size: size, AutoClose: cfg.AutoClose, CloseAfter: closeAfter})
+	model := tui.New(plan, tui.Options{
+		CancelStep: bridge.CancelStep, Abort: abort, Input: bridge.Input, Size: size,
+		LogPath: tilde(logPath), AutoClose: cfg.AutoClose, CloseAfter: cfg.CloseAfter, Bad: bad,
+	})
 	prog := tea.NewProgram(model, tea.WithContext(ctx), tea.WithInput(stdin), tea.WithOutput(stdout))
 	bridge.Program = prog
 	r := &runner.Runner{DryRun: o.dry}
@@ -211,6 +216,9 @@ func runTUI(ctx context.Context, o options, cfg config.Config, plan runner.Plan,
 	logger.Finish(plan, s, failed, o.dry)
 	final := &plain.Printer{Out: stdout, ErrOut: stderr, Color: color}
 	final.Bad(bad)
+	for _, line := range model.FailureOutput() {
+		fmt.Fprintln(stderr, line)
+	}
 	final.Finish(plan, s, failed, o.dry)
 	if logPath != "" {
 		fmt.Fprintln(stdout, final.Paint("90", "log: "+logPath))

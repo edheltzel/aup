@@ -2,19 +2,85 @@ package tui
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"os/signal"
 	"sync"
+	"syscall"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 
 	"github.com/edheltzel/aup/internal/runner"
 )
 
 type execMsg struct {
 	cmd    *exec.Cmd
+	log    io.Writer
+	out    *screen
+	size   pty.Winsize
+	start  chan struct{}
 	result chan error
+}
+
+func (m *execMsg) SetStdin(r io.Reader)  { m.cmd.Stdin = r }
+func (m *execMsg) SetStdout(w io.Writer) { m.cmd.Stdout = w }
+func (m *execMsg) SetStderr(w io.Writer) { m.cmd.Stderr = w }
+
+func (m *execMsg) Run() (err error) {
+	close(m.start)
+	m.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if input, ok := m.cmd.Stdin.(*os.File); ok {
+		fd := int(input.Fd())
+		group, queryErr := unix.IoctlGetInt(fd, unix.TIOCGPGRP)
+		if queryErr != nil && !errors.Is(queryErr, unix.ENOTTY) {
+			return fmt.Errorf("reading terminal process group: %w", queryErr)
+		}
+		if queryErr == nil && group == unix.Getpgrp() {
+			m.cmd.SysProcAttr.Foreground = true
+			m.cmd.SysProcAttr.Ctty = fd
+		}
+	}
+	cancelGroup(m.cmd)
+	master, tty, err := pty.Open()
+	if err != nil {
+		return err
+	}
+	console := m.cmd.Stdout
+	m.cmd.Stdout, m.cmd.Stderr = tty, tty
+	if err = pty.Setsize(tty, &m.size); err == nil {
+		err = m.cmd.Start()
+		if attr := m.cmd.SysProcAttr; attr.Foreground {
+			if !signal.Ignored(unix.SIGTTOU) {
+				signal.Ignore(unix.SIGTTOU)
+				defer signal.Reset(unix.SIGTTOU)
+			}
+			defer func() {
+				if restore := unix.IoctlSetPointerInt(attr.Ctty, unix.TIOCSPGRP, unix.Getpgrp()); restore != nil {
+					err = errors.Join(err, fmt.Errorf("restoring terminal process group: %w", restore))
+				}
+			}()
+		}
+	}
+	tty.Close()
+	if err != nil {
+		master.Close()
+		return err
+	}
+	f, err := pollableMaster(master, m.cmd)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return drainPTY(f, m.cmd, m.log, func(p []byte) {
+		_, _ = console.Write(p)
+		m.out.Write(p, int(m.size.Rows), int(m.size.Cols))
+	})
 }
 
 type Sender interface{ Send(tea.Msg) }
@@ -74,8 +140,9 @@ func (q *inbox) feed(w io.Writer) {
 	}
 }
 
-func (b *Bridge) Started(i int, t runner.Task) {
-	b.Log.Started(i, t)
+func (b *Bridge) Started(i int, t runner.Task, cancel context.CancelFunc) {
+	b.setKill(cancel)
+	b.Log.Started(i, t, cancel)
 	b.Program.Send(StartedMsg{I: i})
 }
 
@@ -84,10 +151,11 @@ func (b *Bridge) Command(i int, t runner.Task, cmd *exec.Cmd) runner.Exec {
 	if t.Interactive {
 		return b.interactive
 	}
-	return func(ctx context.Context, cmd *exec.Cmd) error { return b.pty(ctx, i, cmd) }
+	return func(_ context.Context, cmd *exec.Cmd) error { return b.pty(i, cmd) }
 }
 
 func (b *Bridge) Done(i int, t runner.Task, r runner.Result) {
+	b.setKill(nil)
 	b.Log.Done(i, t, r)
 	b.Program.Send(DoneMsg{I: i, Result: r})
 }
@@ -121,14 +189,28 @@ func (b *Bridge) setInput(f *inbox) {
 	b.mu.Unlock()
 }
 
-func (b *Bridge) interactive(_ context.Context, cmd *exec.Cmd) error {
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
+func (b *Bridge) interactive(ctx context.Context, cmd *exec.Cmd) error {
+	start := make(chan struct{})
 	ch := make(chan error, 1)
-	b.Program.Send(execMsg{cmd: cmd, result: ch})
-	return <-ch
+	b.Program.Send(&execMsg{cmd: cmd, log: b.LogOut, start: start, result: ch})
+	select {
+	case err := <-ch:
+		return err
+	case <-ctx.Done():
+		select {
+		case <-start:
+			return <-ch
+		default:
+			return ctx.Err()
+		}
+	}
 }
 
-func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
+func cancelGroup(cmd *exec.Cmd) {
+	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
+}
+
+func (b *Bridge) pty(i int, cmd *exec.Cmd) error {
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	size := &pty.Winsize{Rows: 24, Cols: 80}
 	if b.Size != nil {
@@ -136,7 +218,12 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 			size = &pty.Winsize{Rows: uint16(rows), Cols: uint16(cols)}
 		}
 	}
-	f, err := pty.StartWithSize(cmd, size)
+	cancelGroup(cmd)
+	master, err := pty.StartWithSize(cmd, size)
+	if err != nil {
+		return err
+	}
+	f, err := pollableMaster(master, cmd)
 	if err != nil {
 		return err
 	}
@@ -148,12 +235,29 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		b.setInput(nil)
 		close(in.stop)
 	}()
-	var cancelled bool
-	b.setKill(func() {
-		cancelled = true
-		_ = cmd.Process.Kill()
+	return drainPTY(f, cmd, b.LogOut, func(p []byte) {
+		b.Program.Send(OutputMsg{I: i, Data: append([]byte(nil), p...), Rows: int(size.Rows), Cols: int(size.Cols)})
 	})
-	defer b.setKill(nil)
+}
+
+func pollableMaster(master *os.File, cmd *exec.Cmd) (*os.File, error) {
+	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	master.Close()
+	if err == nil {
+		err = unix.SetNonblock(fd, true)
+		if err != nil {
+			unix.Close(fd)
+		}
+	}
+	if err != nil {
+		_ = cmd.Cancel()
+		_ = cmd.Wait()
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), master.Name()), nil
+}
+
+func drainPTY(f *os.File, cmd *exec.Cmd, log io.Writer, output func([]byte)) error {
 	copied := make(chan struct{})
 	go func() {
 		defer close(copied)
@@ -161,11 +265,10 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		for {
 			n, err := f.Read(buf)
 			if n > 0 {
-				chunk := append([]byte(nil), buf[:n]...)
-				if b.LogOut != nil {
-					_, _ = b.LogOut.Write(chunk)
+				if log != nil {
+					_, _ = log.Write(buf[:n])
 				}
-				b.Program.Send(OutputMsg{I: i, Data: chunk, Rows: int(size.Rows), Cols: int(size.Cols)})
+				output(buf[:n])
 			}
 			if err != nil {
 				return
@@ -173,12 +276,7 @@ func (b *Bridge) pty(ctx context.Context, i int, cmd *exec.Cmd) error {
 		}
 	}()
 	werr := cmd.Wait()
+	_ = f.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
 	<-copied
-	b.mu.Lock()
-	wasCancelled := cancelled
-	b.mu.Unlock()
-	if wasCancelled && ctx.Err() == nil {
-		return runner.ErrCancelled
-	}
 	return werr
 }

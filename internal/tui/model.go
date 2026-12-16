@@ -13,7 +13,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
+	"github.com/charmbracelet/x/ansi"
 
+	"github.com/edheltzel/aup/internal/config"
 	"github.com/edheltzel/aup/internal/runner"
 )
 
@@ -54,7 +56,7 @@ type row struct {
 }
 
 type keyMap struct {
-	Up, Down, Follow, Type, Ask, Cancel, Quit, Close key.Binding
+	Up, Down, Follow, Type, Ask, Cancel, Quit, Close, Review key.Binding
 }
 
 func newKeys() keyMap {
@@ -67,6 +69,7 @@ func newKeys() keyMap {
 		Cancel: key.NewBinding(key.WithKeys("ctrl+c"), key.WithHelp("ctrl+c", "cancel step")),
 		Quit:   key.NewBinding(key.WithKeys("q"), key.WithHelp("q", "quit")),
 		Close:  key.NewBinding(key.WithKeys("q", "enter", "esc", "ctrl+c"), key.WithHelp("enter", "close")),
+		Review: key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "review output")),
 	}
 }
 
@@ -79,11 +82,14 @@ type Options struct {
 	Now        func() time.Time
 	AutoClose  bool
 	CloseAfter time.Duration
+	Bad        []config.RowError
 }
 
 type Model struct {
 	opts                           Options
 	rows                           []row
+	failureOutput                  []string
+	review                         bool
 	tasks                          int
 	sel, current                   int
 	follow, done, quitting, asking bool
@@ -178,6 +184,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		r.status = succeeded
 		if !msg.Result.OK() {
 			r.status = failed
+			if !r.result.Cancelled && r.result.Err == nil {
+				lines := r.out.Lines()
+				for i := len(lines) - 1; i >= len(r.out.head); i-- {
+					if line := strings.TrimSpace(ansi.Strip(lines[i])); line != "" {
+						m.failureOutput = append(m.failureOutput, r.label+" last output: "+line)
+						break
+					}
+				}
+			}
 		}
 		if m.current == msg.I {
 			m.current, m.asking = -1, false
@@ -189,12 +204,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting || m.opts.AutoClose {
 			return m, tea.Quit
 		}
-		if _, bad, _ := m.counts(); bad == 0 && m.opts.CloseAfter > 0 {
+		if _, bad, _ := m.counts(); bad == 0 && len(m.opts.Bad) == 0 && m.opts.CloseAfter > 0 {
 			m.closeAt = m.now.Add(m.opts.CloseAfter)
 		}
+		for i := range m.rows {
+			if m.rows[i].status == failed {
+				m.sel = i
+				break
+			}
+		}
 		m.layout()
-	case execMsg:
-		return m, tea.ExecProcess(msg.cmd, func(err error) tea.Msg {
+		m.vp.GotoTop()
+	case *execMsg:
+		msg.out = &m.rows[m.current].out
+		msg.size.Rows, msg.size.Cols = uint16(max(m.height, 1)), uint16(max(m.width, 1))
+		return m, tea.Exec(msg, func(err error) tea.Msg {
 			msg.result <- err
 			return nil
 		})
@@ -214,7 +238,24 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 			return tea.Quit
 		}
 		m.closeAt = time.Time{}
-		return nil
+		switch {
+		case key.Matches(msg, m.keys.Review):
+			m.review = !m.review
+			m.layout()
+			if !m.review {
+				m.vp.GotoTop()
+			}
+			return nil
+		case m.review && key.Matches(msg, m.keys.Up):
+			m.move(-1)
+			return nil
+		case m.review && key.Matches(msg, m.keys.Down):
+			m.move(1)
+			return nil
+		}
+		var cmd tea.Cmd
+		m.vp, cmd = m.vp.Update(msg)
+		return cmd
 	}
 	if m.asking {
 		m.answer(msg)
@@ -324,6 +365,8 @@ func (m *Model) paneHeight() int {
 	return max(m.height-head-2, 6)
 }
 
+func (m *Model) FailureOutput() []string { return m.failureOutput }
+
 func (m *Model) Close() {
 	for i := range m.rows {
 		m.rows[i].out.Close()
@@ -331,11 +374,25 @@ func (m *Model) Close() {
 }
 
 func (m *Model) layout() {
+	m.help.SetWidth(m.width - 1)
+	m.vp.SoftWrap = m.done && !m.review
+	if m.done && !m.review {
+		height := m.paneHeight() - 1
+		if m.opts.LogPath != "" {
+			height--
+		}
+		if !m.closeAt.IsZero() {
+			height--
+		}
+		m.vp.SetWidth(max(1, m.width))
+		m.vp.SetHeight(height)
+		m.vp.SetContent(m.report())
+		return
+	}
 	body := m.paneHeight() - 3
 	right := max(m.width-m.listWidth()-4, 10)
 	m.vp.SetWidth(right)
 	m.vp.SetHeight(body)
-	m.help.SetWidth(m.width - 1)
 	if m.opts.Size != nil {
 		m.opts.Size.Set(body, right)
 	}
@@ -358,7 +415,7 @@ func (m *Model) refresh() {
 		content = []string{faint.Render("Waiting to run.")}
 	}
 	m.vp.SetContentLines(content)
-	if m.follow || r.status == running {
+	if m.follow || m.review || r.status == running {
 		m.vp.GotoBottom()
 	}
 }
@@ -397,8 +454,8 @@ func (m *Model) render() string {
 	header := lipgloss.JoinHorizontal(lipgloss.Top, title, strings.Repeat(" ", gap), faint.Render(stat))
 	var body string
 	switch {
-	case m.done:
-		body = m.summary(ok, bad, skip)
+	case m.done && !m.review:
+		body = m.summary(ok, bad+len(m.opts.Bad), skip)
 	case m.asking:
 		body = m.prompt()
 	default:
@@ -414,8 +471,13 @@ func (m *Model) render() string {
 		keys = append(keys, m.keys.Type)
 	}
 	switch {
+	case m.review:
+		keys = []key.Binding{m.keys.Close, key.NewBinding(key.WithKeys("tab"), key.WithHelp("tab", "summary")), m.keys.Up, m.keys.Down}
 	case m.done:
-		keys = []key.Binding{m.keys.Close}
+		keys = []key.Binding{m.keys.Close, m.keys.Review}
+		if m.vp.TotalLineCount() > m.vp.Height() {
+			keys = append(keys, key.NewBinding(key.WithKeys("pgup", "pgdown"), key.WithHelp("pgup/pgdn", "scroll")))
+		}
 	case m.asking:
 		keys = nil
 	}
@@ -456,8 +518,11 @@ func (m *Model) prompt() string {
 
 func (m *Model) list() string {
 	w := m.listWidth()
+	height := m.paneHeight() - 2
+	first := max(0, min(m.sel-height/2, len(m.rows)-height))
 	var lines []string
-	for i, r := range m.rows {
+	for i := first; i < min(first+height, len(m.rows)); i++ {
+		r := m.rows[i]
 		mark, note := m.mark(r)
 		label := lipgloss.NewStyle().Foreground(hex(r.color)).Render(r.label)
 		if r.status == skipped {
@@ -471,7 +536,7 @@ func (m *Model) list() string {
 		if note != "" {
 			line += strings.Repeat(" ", max(w-4-lipgloss.Width(line)-lipgloss.Width(note), 1)) + note
 		}
-		lines = append(lines, line)
+		lines = append(lines, ansi.Truncate(line, w-4, "…"))
 	}
 	return pane.Width(w).Height(m.paneHeight()).Render(strings.Join(lines, "\n"))
 }
@@ -506,11 +571,11 @@ func (m *Model) mark(r row) (string, string) {
 
 func (m *Model) output() string {
 	r := m.rows[m.sel]
-	title := lipgloss.NewStyle().Bold(true).Foreground(hex(r.color)).Render(" " + r.label + " ")
+	title := lipgloss.NewStyle().Bold(true).Foreground(hex(r.color)).Render(ansi.Truncate(" "+r.label+" ", m.vp.Width(), "…"))
 	return pane.Width(m.vp.Width() + 4).Height(m.paneHeight()).Render(title + "\n" + m.vp.View())
 }
 
-func (m *Model) summary(ok, bad, skip int) string {
+func (m *Model) report() string {
 	t := table.New().Border(lipgloss.RoundedBorder()).BorderStyle(borderStyle).Headers("Step", "Result", "Version").
 		StyleFunc(func(row, _ int) lipgloss.Style {
 			if row == table.HeaderRow {
@@ -518,6 +583,14 @@ func (m *Model) summary(ok, bad, skip int) string {
 			}
 			return lipgloss.NewStyle().Padding(0, 1)
 		})
+	var details []string
+	for _, row := range m.opts.Bad {
+		line := row.Error()
+		if row.Label != "" {
+			line = row.Label + ": " + line
+		}
+		details = append(details, badStyle.Render(line))
+	}
 	for _, r := range m.rows {
 		res, ver := "", ""
 		switch r.status {
@@ -536,6 +609,8 @@ func (m *Model) summary(ok, bad, skip int) string {
 			res = badStyle.Render(fmt.Sprintf("failed (exit %d)", r.result.Code))
 			if r.result.Cancelled {
 				res = badStyle.Render("cancelled")
+			} else if r.result.Err != nil {
+				details = append(details, badStyle.Render(r.label+": "+r.result.Err.Error()))
 			}
 		case skipped:
 			res = faint.Render("not installed")
@@ -544,11 +619,16 @@ func (m *Model) summary(ok, bad, skip int) string {
 		}
 		t.Row(lipgloss.NewStyle().Foreground(hex(r.color)).Render(r.label), res, ver)
 	}
+	details = append(details, m.failureOutput...)
+	return strings.Join(append(details, t.String()), "\n")
+}
+
+func (m *Model) summary(ok, bad, skip int) string {
 	line := fmt.Sprintf("%d updated, %d failed, %d skipped.", ok, bad, skip)
 	if bad > 0 {
 		line = badStyle.Render(line)
 	}
-	parts := []string{t.String(), " " + line}
+	parts := []string{m.vp.View(), " " + line}
 	if m.opts.LogPath != "" {
 		parts = append(parts, faint.Render(" log: "+m.opts.LogPath))
 	}

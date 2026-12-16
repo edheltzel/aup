@@ -9,14 +9,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/edheltzel/aup/internal/config"
 )
 
-var ErrCancelled = errors.New("cancelled")
-
-var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][^ ]+)?|devel\+[0-9a-f]+(?:-[A-Za-z0-9]+)*`)
+var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?|devel\+[0-9a-f]+(?:-[A-Za-z0-9]+)*`)
 
 func KnownDirs(home string) []string {
 	return []string{
@@ -125,16 +124,33 @@ func RealPaths(bin string) []string {
 	return found
 }
 
-func ProbeVersion(bin string) string {
-	if bin == "-" {
+type versionOutput []byte
+
+func (v *versionOutput) Write(p []byte) (int, error) {
+	*v = append(*v, p[:min(len(p), 4096-len(*v))]...)
+	return len(p), nil
+}
+
+func probeVersion(ctx context.Context, bin string) string {
+	if bin == "-" || bin == "" {
 		return ""
 	}
 	path, err := exec.LookPath(bin)
 	if err != nil {
 		return ""
 	}
-	out, _ := exec.Command(path, "--version").CombinedOutput()
-	return versionRe.FindString(string(out))
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 250 * time.Millisecond
+	var out versionOutput
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if cmd.Run() != nil {
+		return ""
+	}
+	return string(versionRe.Find(out))
 }
 
 type Result struct {
@@ -187,7 +203,7 @@ func (r Result) Change(label string) string {
 type Exec func(ctx context.Context, cmd *exec.Cmd) error
 
 type Sink interface {
-	Started(i int, t Task)
+	Started(i int, t Task, cancel context.CancelFunc)
 	Command(i int, t Task, cmd *exec.Cmd) Exec
 	Done(i int, t Task, r Result)
 }
@@ -213,7 +229,6 @@ func (r *Runner) Run(ctx context.Context, plan Plan, sink Sink) Summary {
 			sink.Done(i, t, res)
 			continue
 		}
-		sink.Started(i, t)
 		res := r.step(ctx, i, t, sink)
 		s.Results[i] = res
 		if res.OK() {
@@ -227,16 +242,22 @@ func (r *Runner) Run(ctx context.Context, plan Plan, sink Sink) Summary {
 }
 
 func (r *Runner) step(ctx context.Context, i int, t Task, sink Sink) Result {
+	var cancel context.CancelFunc
+	if t.Timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, t.Timeout)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	defer cancel()
+	sink.Started(i, t, cancel)
 	if r.DryRun {
 		return Result{Dry: true}
 	}
-	res := Result{Before: ProbeVersion(t.Version)}
-	stepCtx, cancel := ctx, context.CancelFunc(func() {})
-	if t.Timeout > 0 {
-		stepCtx, cancel = context.WithTimeout(ctx, t.Timeout)
+	res := Result{Before: probeVersion(ctx, t.Version)}
+	if ctx.Err() != nil {
+		return interrupted(ctx, t, " during --version before update")
 	}
-	defer cancel()
-	cmd := exec.CommandContext(stepCtx, t.Path, t.Args...)
+	cmd := exec.CommandContext(ctx, t.Path, t.Args...)
 	cmd.WaitDelay = time.Second
 	if len(t.Env) > 0 {
 		cmd.Env = os.Environ()
@@ -248,21 +269,30 @@ func (r *Runner) step(ctx context.Context, i int, t Task, sink Sink) Result {
 	if run == nil {
 		run = Direct
 	}
-	err := run(stepCtx, cmd)
+	err := run(ctx, cmd)
 	var ee *exec.ExitError
 	switch {
 	case err == nil:
-	case !errors.Is(err, ErrCancelled) && errors.Is(stepCtx.Err(), context.DeadlineExceeded):
-		res.Code, res.Err = 124, fmt.Errorf("timed out after %s", t.Timeout)
-	case errors.Is(err, ErrCancelled) || stepCtx.Err() != nil:
-		res.Code, res.Cancelled = 130, true
+		res.After = probeVersion(ctx, t.Version)
+		if ctx.Err() != nil {
+			return interrupted(ctx, t, " during --version after update")
+		}
+	case ctx.Err() != nil:
+		return interrupted(ctx, t, "")
 	case errors.As(err, &ee):
 		res.Code = ee.ExitCode()
+		if status, ok := ee.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			res.Code, res.Err = 128+int(status.Signal()), ee
+		}
 	default:
 		res.Code, res.Err = 127, err
 	}
-	if res.OK() {
-		res.After = ProbeVersion(t.Version)
-	}
 	return res
+}
+
+func interrupted(ctx context.Context, t Task, phase string) Result {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) && t.Timeout > 0 {
+		return Result{Code: 124, Err: fmt.Errorf("timed out after %s%s", t.Timeout, phase)}
+	}
+	return Result{Code: 130, Cancelled: true}
 }

@@ -22,6 +22,8 @@
 - Plain mode output is a contract pinned by `internal/cli/cli_test.go`. Change it only on purpose and update those tests.
 - The TUI starts only when stdin and stdout are terminals, `CI` is unset, `TERM` is not `dumb`, and neither `--plain` nor `--dry-run` (without `--tui`) is set.
 - A failed step never stops later steps. Exit code 1 when any step failed, 2 on usage errors.
+- A step's timeout and cancellation cover both version checks and its command. The TUI counts invalid rows as failures and keeps their reasons visible alongside command failures.
+- Interactive TUI updates own the foreground process group while running. On timeout stop their group and restore terminal ownership before the next step. Capture command output for review, never terminal input.
 - The log at `~/.local/state/aup/last.log` never contains escape codes.
 - Releases: tag `v*` on `master`; `.github/workflows/release.yml` runs GoReleaser, which needs the `HOMEBREW_TAP_TOKEN` secret to write `Casks/aup.rb` to `edheltzel/homebrew-tap`.
 - Tasks live in `todo.txt` (tuxedo CLI).

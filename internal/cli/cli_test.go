@@ -348,12 +348,61 @@ func TestConfigFlagAndStepTables(t *testing.T) {
 
 func TestTimeoutFailsStepAndContinues(t *testing.T) {
 	e := setup(t)
-	fake(t, e.bin, "aup-slow", "sleep 5")
+	fake(t, e.bin, "aup-slow", `if [ "$1" != --version ]; then echo started-slow; exec sleep 5; fi`)
 	fake(t, e.bin, "aup-good", "echo ran-good")
 	m := manifest(t, entry("Slow", "aup-slow", "x")+"timeout = \"200ms\"\n"+entry("Good", "aup-good", "x"))
 	out, code := aup(t, "--manifest", m)
-	if code != 1 || !strings.Contains(out, "Slow update failed (exit 124).") || !strings.Contains(out, "timed out after 200ms") || !strings.Contains(out, "ran-good") {
+	if code != 1 || !strings.Contains(out, "started-slow") || !strings.Contains(out, "Slow update failed (exit 124).") || !strings.Contains(out, "timed out after 200ms") || !strings.Contains(out, "ran-good") {
 		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
+func TestTimeoutIncludesVersionChecks(t *testing.T) {
+	for _, phase := range []string{"before", "after"} {
+		t.Run(phase, func(t *testing.T) {
+			e := setup(t)
+			fake(t, e.bin, "aup-check", `
+if [ "$1" = --version ]; then
+  if [ -f "$HOME/updated" ]; then phase=after; else phase=before; fi
+  if [ "$phase" = `+phase+` ]; then exec sleep 1; fi
+  echo 1.2.3
+else
+  touch "$HOME/updated"
+fi`)
+			fake(t, e.bin, "aup-next", "echo next-ran")
+			cfg := manifest(t, entry("Check", "aup-check", "upgrade")+"timeout = \"150ms\"\n"+entry("Next", "aup-next", "upgrade"))
+			out, code := aup(t, "--config", cfg)
+			_, err := os.Stat(filepath.Join(e.home, "updated"))
+			if code != 1 || (err == nil) != (phase == "after") || !strings.Contains(out, "Check update failed (exit 124)") ||
+				!strings.Contains(out, "timed out after 150ms") || !strings.Contains(out, "--version "+phase) || !strings.Contains(out, "next-ran") {
+				t.Fatalf("code=%d update=%v output=%s", code, err, out)
+			}
+		})
+	}
+}
+
+func TestReportNamesSignalAndFailedExecutable(t *testing.T) {
+	e := setup(t)
+	fake(t, e.bin, "aup-signal", `if [ "$1" != --version ]; then kill -TERM $$; fi`)
+	if err := os.WriteFile(filepath.Join(e.bin, "aup-broken"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := manifest(t, entry("Signal", "aup-signal", "upgrade")+entry("Broken", "aup-broken", "upgrade"))
+	var out, errOut bytes.Buffer
+	code := Run(t.Context(), []string{"--config", cfg}, strings.NewReader(""), &out, &errOut)
+	_, report, _ := strings.Cut(out.String(), "Update report")
+	if code != 1 || !strings.Contains(report, "Signal update failed (exit 143)") || !strings.Contains(report, "signal: terminated") ||
+		!strings.Contains(report, "Broken update failed (exit 127)") || !strings.Contains(report, "aup-broken") {
+		t.Fatalf("code=%d report=%q", code, report)
+	}
+}
+
+func TestOnlyExplainsInvalidStep(t *testing.T) {
+	setup(t)
+	cfg := manifest(t, entry("Broken", "aup-broken", "upgrade")+"timeout = \"soon\"\n")
+	out, code := aup(t, "--config", cfg, "--only", "Broken")
+	if code != 1 || !strings.Contains(out, "harness 1: timeout must be a duration") {
+		t.Fatalf("code=%d output=%s", code, out)
 	}
 }
 

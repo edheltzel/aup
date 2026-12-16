@@ -47,6 +47,8 @@ aup --config path   # another config file
 
 TUI keys: `j`/`k` select a step, `f` follow the running step, other keys such as `y`, `n` and `enter` go to the running step when it is shown so it can answer a prompt, `esc` ask whether to cancel the running step or stop the whole run, `ctrl+c` cancel the running step, `q` stop and quit, `enter` close the summary.
 
+Use Page Up and Page Down to scroll a long summary. Failed steps show the error or the last nonblank line of terminal output. Press Tab to review the first failed step, `j`/`k` to switch steps, and Tab to return to the summary. Check `~/.local/state/aup/last.log` for the full log.
+
 ## Config
 
 Looked up in this order: `--config`, `$AUP_CONFIG`, `$XDG_CONFIG_HOME/aup/config.toml` (default `~/.config/aup/config.toml`), then the legacy `~/.config/aup/harnesses.toml`. See [examples/config.toml](examples/config.toml) for every field.
@@ -58,10 +60,10 @@ Looked up in this order: `--config`, `$AUP_CONFIG`, `$XDG_CONFIG_HOME/aup/config
 | `binary` | yes | Command to run |
 | `args` | no | String or list |
 | `installed` | no | Command that proves the tool is installed; defaults to `binary` |
-| `version` | no | Command probed with `--version` before and after; `-` skips |
-| `interactive` | no | Give the step the real terminal (prompts, sudo) |
+| `version` | no | Command probed with `--version` before and after. Each check gets at most 5 seconds. Omit it or use `-` to skip. |
+| `interactive` | no | In the TUI, give the command direct terminal input for prompts or sudo. Aup captures stdout and stderr, not keystrokes or messages written directly to `/dev/tty`. |
 | `env` | no | Extra environment variables |
-| `timeout` | no | Stop the step after a duration, like `"10m"` |
+| `timeout` | no | Limit the entire step, including both version checks, to a duration like `"10m"`. In the TUI, a timeout stops the update and helpers in its process group. Without it the update command has no time limit. |
 
 Top-level settings for the TUI summary:
 

@@ -35,6 +35,7 @@ type RowError struct {
 	Table string
 	Row   int
 	Msg   string
+	Label string
 }
 
 func (e RowError) Error() string { return fmt.Sprintf("%s %d: %s", e.Table, e.Row, e.Msg) }
@@ -91,7 +92,7 @@ func Load(path string) (cfg Config, bad []RowError, err error) {
 		for i, row := range rows {
 			s, msg := parse(row)
 			if msg != "" {
-				bad = append(bad, RowError{table, i + 1, msg})
+				bad = append(bad, RowError{Table: table, Row: i + 1, Msg: msg, Label: s.Label})
 				continue
 			}
 			cfg.Steps = append(cfg.Steps, s)
