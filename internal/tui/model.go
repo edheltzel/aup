@@ -553,6 +553,10 @@ func (m *Model) mark(r row) (string, string) {
 		case runner.OutcomeCurrent:
 			note = r.result.After
 			return warn.Render("\u2013"), versionText.Render(" " + note + " ")
+		case runner.OutcomeRan:
+			if r.result.After != "" {
+				note = "?\u2192" + r.result.After
+			}
 		}
 		return okStyle.Render("\u2713"), faint.Render(note)
 	case failed:
@@ -604,6 +608,9 @@ func (m *Model) report() string {
 				ver = chip(r.result.After)
 			default:
 				res = okStyle.Render("ran")
+				if r.result.After != "" {
+					ver = "unknown \u2192 " + chip(r.result.After)
+				}
 			}
 		case failed:
 			res = badStyle.Render(fmt.Sprintf("failed (exit %d)", r.result.Code))
