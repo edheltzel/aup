@@ -153,6 +153,8 @@ func (p *Printer) detail(r runner.Result) string {
 		body = " ran (no version to compare)."
 		if r.Skipped {
 			body = " skipped (not installed)."
+		} else if r.After != "" {
+			body = fmt.Sprintf(" ran (starting version unknown, now at %s).", p.version(r.After))
 		}
 	}
 	return p.Paint(markVersion, body)

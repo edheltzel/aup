@@ -60,7 +60,7 @@ Looked up in this order: `--config`, `$AUP_CONFIG`, `$XDG_CONFIG_HOME/aup/config
 | `binary` | yes | Command to run |
 | `args` | no | String or list |
 | `installed` | no | Command that proves the tool is installed; defaults to `binary` |
-| `version` | no | Command probed with `--version` before and after. Each check gets at most 5 seconds. Omit it or use `-` to skip. |
+| `version` | no | Command probed with `--version` before and after. Each check gets at most 5 seconds. Only matching versions count as current. If only the final version is known, the report shows it and marks the starting version unknown. Omit it or use `-` to skip. |
 | `interactive` | no | In the TUI, give the command direct terminal input for prompts or sudo. Aup captures stdout and stderr, not keystrokes or messages written directly to `/dev/tty`. |
 | `env` | no | Extra environment variables |
 | `timeout` | no | Limit the entire step, including both version checks, to a duration like `"10m"`. In the TUI, a timeout stops the update and helpers in its process group. Without it the update command has no time limit. |

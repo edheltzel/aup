@@ -319,6 +319,22 @@ func TestReportShowsVersionChange(t *testing.T) {
 	}
 }
 
+func TestFailedFirstProbeDoesNotImplyCurrent(t *testing.T) {
+	e := setup(t)
+	fake(t, e.bin, "aup-recover", `
+if [ "$1" = --version ]; then
+  test -f "$HOME/updated" || exit 1
+  echo 2.3.4
+else
+  touch "$HOME/updated"
+fi`)
+	out, code := aup(t, "--config", manifest(t, entry("Recover", "aup-recover", "update")))
+	_, report, _ := strings.Cut(out, "Update report")
+	if code != 0 || strings.Contains(out, "already at") || !strings.Contains(report, "starting version unknown") || !strings.Contains(report, "v2.3.4") {
+		t.Fatalf("code=%d output=%s", code, out)
+	}
+}
+
 func TestTypoIsReportedOnStderr(t *testing.T) {
 	e := setup(t)
 	fake(t, e.bin, "aup-good", "echo ran")

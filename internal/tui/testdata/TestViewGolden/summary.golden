@@ -5,7 +5,7 @@ Claude Code last output: 80%
 ├─────────────┼─────────────────┼─────────────────────┤
 │ Opencode    │ updated         │  v1.4.0  →  v1.5.0  │
 │ Claude Code │ failed (exit 3) │                     │
-│ Codex       │ current         │  v0.9.0             │
+│ Codex       │ ran             │ unknown →  v0.9.0   │
 │ Amp         │ cancelled       │                     │
 │ Grok        │ not installed   │                     │
 ╰─────────────┴─────────────────┴─────────────────────╯

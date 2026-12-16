@@ -178,12 +178,12 @@ func (r Result) Outcome() Outcome {
 	switch {
 	case !r.OK():
 		return OutcomeFailed
-	case r.Before != "" && r.After != "" && r.Before != r.After:
-		return OutcomeUpdated
-	case r.After != "" && (r.Before == "" || r.Before == r.After):
+	case r.Before == "" || r.After == "":
+		return OutcomeRan
+	case r.Before == r.After:
 		return OutcomeCurrent
 	default:
-		return OutcomeRan
+		return OutcomeUpdated
 	}
 }
 
@@ -196,6 +196,9 @@ func (r Result) Change(label string) string {
 	case OutcomeCurrent:
 		return fmt.Sprintf("%s already at v%s.", label, r.After)
 	default:
+		if r.After != "" {
+			return fmt.Sprintf("%s ran (starting version unknown, now at v%s).", label, r.After)
+		}
 		return label + " ran (no version to compare)."
 	}
 }
