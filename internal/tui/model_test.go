@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -405,14 +406,25 @@ func TestBridgeDoesNotWaitForInheritedTerminal(t *testing.T) {
 				if err != nil || pid <= 0 {
 					t.Fatalf("missing child PID: %q", rec.output(0))
 				}
-				for deadline := time.Now().Add(time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(10 * time.Millisecond) {
+				for deadline := time.Now().Add(time.Second); !childExited(pid); time.Sleep(10 * time.Millisecond) {
 					if time.Now().After(deadline) {
-						t.Fatal("child is still running after the wrapper timed out")
+						t.Fatalf("child %d is still running after the wrapper timed out", pid)
 					}
 				}
 			}
 		})
 	}
+}
+
+func childExited(pid int) bool {
+	if syscall.Kill(pid, 0) == syscall.ESRCH {
+		return true
+	}
+	if runtime.GOOS == "linux" {
+		status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+		return err == nil && bytes.Contains(status, []byte("\nState:\tZ"))
+	}
+	return false
 }
 
 func TestCancelDuringVersionCheck(t *testing.T) {
