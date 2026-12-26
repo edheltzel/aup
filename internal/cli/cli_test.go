@@ -118,6 +118,37 @@ func TestDryRunRunsNothing(t *testing.T) {
 	}
 }
 
+func TestSkillsProviderCommands(t *testing.T) {
+	e := setup(t)
+	for _, tc := range []struct{ provider, bin, args string }{
+		{"gap", "gap", "update --global"},
+		{"skills.sh", "npx", "skills update --global"},
+	} {
+		fake(t, e.bin, tc.bin, `echo "1.2.3 executed: $*"`)
+		cfg := manifest(t, "[[step]]\nlabel = 'Skills'\ncolor = 'A9B4D0'\nskills_provider = '"+tc.provider+"'\n")
+		out, code := aup(t, "--config", cfg, "--only", "skills", "--dry-run")
+		want := "Skills would run: " + filepath.Join(e.bin, tc.bin) + " " + tc.args + "\n"
+		if code != 0 || !strings.Contains(out, want) || strings.Contains(out, "executed:") {
+			t.Fatalf("%s dry run: code=%d out=%q", tc.provider, code, out)
+		}
+		out, code = aup(t, "--config", cfg, "--only", "Skills")
+		if code != 0 || !strings.Contains(out, "executed: "+tc.args+"\n") || !strings.Contains(out, "Skills ran (no version to compare).") {
+			t.Fatalf("%s: code=%d out=%q", tc.provider, code, out)
+		}
+	}
+}
+
+func TestMissingGapDoesNotFallBackToSkillsSH(t *testing.T) {
+	e := setup(t)
+	t.Setenv("PATH", e.bin)
+	fake(t, e.bin, "npx", "exit 1")
+	cfg := manifest(t, "[[harness]]\nlabel = 'Skills'\ncolor = 'A9B4D0'\nskills_provider = 'gap'\n")
+	out, code := aup(t, "--config", cfg, "--only", "Skills")
+	if code != 0 || !strings.Contains(out, "Not installed (skipped): Skills") {
+		t.Fatalf("code=%d out=%q", code, out)
+	}
+}
+
 func TestOnlyFiltersByNameIgnoringCase(t *testing.T) {
 	e := setup(t)
 	fake(t, e.bin, "aup-a", "echo ran-a")

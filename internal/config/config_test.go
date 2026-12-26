@@ -55,6 +55,26 @@ func TestBadFieldsAreRowErrors(t *testing.T) {
 	}
 }
 
+func TestInvalidSkillsProviderOnlyRejectsItsRow(t *testing.T) {
+	for _, tc := range []struct{ setting, want string }{
+		{`skills_provider = "unknown"`, `skills_provider must be "gap" or "skills.sh"`},
+		{`skills_provider = true`, `skills_provider must be "gap" or "skills.sh"`},
+		{`skills_provider = ""`, `skills_provider must be "gap" or "skills.sh"`},
+		{"skills_provider = 'gap'\nbinary = 'npx'", "skills_provider cannot be combined with binary"},
+		{"skills_provider = 'gap'\nargs = []", "skills_provider cannot be combined with args"},
+		{"skills_provider = 'gap'\ninstalled = 'gap'", "skills_provider cannot be combined with installed"},
+		{"skills_provider = 'skills.sh'\nversion = 'npx'", "skills_provider cannot be combined with version"},
+	} {
+		p := write(t, "[[step]]\nlabel = 'Skills'\ncolor = 'A9B4D0'\n"+tc.setting+
+			"\n[[step]]\nlabel = 'Custom'\ncolor = 'fff000'\nbinary = 'custom'\n")
+		cfg, bad, err := Load(p)
+		if err != nil || len(bad) != 1 || bad[0].Label != "Skills" || bad[0].Msg != tc.want ||
+			len(cfg.Steps) != 1 || cfg.Steps[0].Binary != "custom" {
+			t.Errorf("%s: steps=%v bad=%v err=%v", tc.setting, cfg.Steps, bad, err)
+		}
+	}
+}
+
 func TestCloseSettings(t *testing.T) {
 	cfg, _, err := Load(write(t, "auto_close = true\nclose_after = \"3s\"\n"))
 	if err != nil || !cfg.AutoClose || cfg.CloseAfter != 3*time.Second {

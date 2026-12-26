@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-var knownKeys = []string{"label", "binary", "installed", "version", "args", "env", "timeout", "color", "interactive"}
+var knownKeys = []string{"label", "binary", "skills_provider", "installed", "version", "args", "env", "timeout", "color", "interactive"}
 
 func Suggestions(path string, src []byte, bad []RowError) []string {
 	var out []string

@@ -57,13 +57,18 @@ Looked up in this order: `--config`, `$AUP_CONFIG`, `$XDG_CONFIG_HOME/aup/config
 | --- | --- | --- |
 | `label` | yes | Name shown in the output |
 | `color` | yes | Hex colour for the label. Leave green, red, and amber free: the report uses those for updated, failed, and already current |
-| `binary` | yes | Command to run |
+| `binary` | unless using `skills_provider` | Command to run |
+| `skills_provider` | no | Update global skills with `"gap"` (`gap update --global`) or `"skills.sh"` (`npx skills update --global`). Replaces `binary`, `args`, `installed` and `version`. |
 | `args` | no | String or list |
 | `installed` | no | Command that proves the tool is installed; defaults to `binary` |
 | `version` | no | Command probed with `--version` before and after. Each check gets at most 5 seconds. Only matching versions count as current. If only the final version is known, the report shows it and marks the starting version unknown. Omit it or use `-` to skip. |
 | `interactive` | no | In the TUI, give the command direct terminal input for prompts or sudo. Aup captures stdout and stderr, not keystrokes or messages written directly to `/dev/tty`. |
 | `env` | no | Extra environment variables |
 | `timeout` | no | Limit the entire step, including both version checks, to a duration like `"10m"`. In the TUI, a timeout stops the update and helpers in its process group. Without it the update command has no time limit. |
+
+To switch an existing Skills step to GAP, keep its label and colour and replace the command fields with `skills_provider = "gap"`. Aup skips the step if `gap` is missing. It never switches providers or uses the updater's version to judge whether skills changed.
+
+Use `aup --only Skills --dry-run` to see the command without running it. To preview the skill changes themselves, run `gap update --global --dry-run`. GAP keeps each skill's original manager and can return a failure if it skips an installation.
 
 Top-level settings for the TUI summary:
 
