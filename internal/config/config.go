@@ -109,6 +109,23 @@ func parse(row map[string]any) (Step, string) {
 		Installed: field(row["installed"]),
 		Version:   field(row["version"]),
 	}
+	if provider, ok := row["skills_provider"]; ok {
+		for _, key := range []string{"binary", "args", "installed", "version"} {
+			if _, set := row[key]; set {
+				return s, "skills_provider cannot be combined with " + key
+			}
+		}
+		switch provider {
+		case "gap":
+			s.Binary = "gap"
+			s.Args = []string{"update", "--global"}
+		case "skills.sh":
+			s.Binary = "npx"
+			s.Args = []string{"skills", "update", "--global"}
+		default:
+			return s, `skills_provider must be "gap" or "skills.sh"`
+		}
+	}
 	var missing []string
 	for _, c := range [][2]string{{"label", s.Label}, {"color", s.Color}, {"binary", s.Binary}} {
 		if c[1] == "" {

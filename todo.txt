@@ -8,3 +8,4 @@ x 2026-12-16 2026-12-16 Preserve interactive update diagnostics after terminal h
 x 2026-12-16 2026-12-16 Stop interactive wrapper descendants on timeout without signalling AUP or losing foreground terminal input. Repro: interactive sh spawns a /dev/tty reader and waits; after 500ms timeout reader remains in foreground with PPID 1. +aup report:cmd/aup/main_test.go status:done
 x 2026-12-16 2026-12-16 Report unknown starting version instead of already current when the pre-update probe fails but the final probe succeeds pr:https://github.com/edheltzel/aup/pull/13 +aup report:internal/cli/cli_test.go status:done
 x 2026-12-16 2026-12-16 Fix false child survival reports in the inherited-terminal timeout test +aup report:internal/tui/model_test.go status:done
+x 2026-12-26 2026-12-26 Add skills_provider and select GAP for global skills +aup report:README.md#config status:done

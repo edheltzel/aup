@@ -4,7 +4,8 @@
 # label        required  name shown in the output
 # color        required  hex colour for the label, like "9D8CFF". Leave green, red, and amber free:
 #                        the report uses those for updated, failed, and already current.
-# binary       required  command to run
+# binary       required  command to run, unless you set skills_provider
+# skills_provider        "gap" or "skills.sh" for global skills, instead of binary, args, installed and version
 # args         optional  string ("update --all") or list (["update", "--all"])
 # installed    optional  command that proves the tool is installed; defaults to binary
 # version      optional  command probed with --version before and after; "-" or omitted skips it
@@ -44,3 +45,9 @@ binary = "bun"
 installed = "gemini"
 version = "gemini"
 args = "add --global @google/gemini-cli@latest"
+
+# Uncomment to update global skills. Use "skills.sh" for npx skills update --global.
+# [[step]]
+# label = "Skills"
+# color = "A9B4D0"
+# skills_provider = "gap"
