@@ -54,7 +54,7 @@ func TestTUIRunEndToEnd(t *testing.T) {
 	}
 	write(filepath.Join(tools, "aup-good"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'good 2.0.0'; exit; fi\ntest -t 1 && echo good-on-a-tty\n", 0o755)
 	write(filepath.Join(tools, "aup-bad"), "#!/bin/sh\necho bad-output; exit 5\n", 0o755)
-	write(filepath.Join(tools, "gap"), "#!/bin/sh\necho '6 updated, 0 adopted, 100 current, 147 skipped, 0 failed'\nexit 1\n", 0o755)
+	write(filepath.Join(tools, "gap"), "#!/bin/sh\nprintf '\\033[1;32m6 updated, 0 adopted, 100 current, 147 skipped, 0 failed\\033[0m\\n'\nexit 1\n", 0o755)
 	write(filepath.Join(tools, "aup-wrapper"), `#!/bin/sh
 sh -c 'echo reader-ready; read answer </dev/tty' &
 echo $! > "$HOME/reader.pid"

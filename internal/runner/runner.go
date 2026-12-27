@@ -8,13 +8,18 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+	"github.com/creack/pty"
 	"github.com/edheltzel/aup/internal/config"
+	"golang.org/x/sys/unix"
 )
 
 var versionRe = regexp.MustCompile(`\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?|devel\+[0-9a-f]+(?:-[A-Za-z0-9]+)*`)
@@ -155,11 +160,19 @@ func probeVersion(ctx context.Context, bin string) string {
 	return string(versionRe.Find(out))
 }
 
-const tailLimit = 256
+const tailLimit = 1024
 
-type outputTail struct{ buf bytes.Buffer }
+// Only colour and cursor codes. Anything else stays in the text and fails the summary match.
+var csi = regexp.MustCompile(`\x1b\[[0-9;?]*[@-~]`)
+
+type outputTail struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
 
 func (w *outputTail) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	n := len(p)
 	if excess := w.buf.Len() + n - tailLimit; excess > 0 {
 		w.buf.Next(excess)
@@ -168,12 +181,112 @@ func (w *outputTail) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-func (w *outputTail) lines() []byte {
+func (w *outputTail) lines() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	data := w.buf.Bytes()
 	if len(data) == tailLimit {
 		_, data, _ = bytes.Cut(data, []byte{'\n'})
 	}
-	return data
+	return csi.ReplaceAllString(string(data), "")
+}
+
+// tee copies the step's stdout into w and returns the function that finishes the copy after the step.
+// os/exec turns any writer that is not an *os.File into a pipe, so a terminal stdout would stop being one
+// for the child. Keep it a terminal: give the child a pty and relay what it writes.
+func tee(cmd *exec.Cmd, w io.Writer) (finish func()) {
+	if out, ok := cmd.Stdout.(*os.File); ok && term.IsTerminal(out.Fd()) {
+		if master, slave, err := openRelay(out); err == nil {
+			cmd.Stdout = slave
+			return relay(out, master, slave, w)
+		}
+	}
+	cmd.Stdout = io.MultiWriter(cmd.Stdout, w)
+	return func() {}
+}
+
+func openRelay(out *os.File) (master, slave *os.File, err error) {
+	master, slave, err = pty.Open()
+	if err != nil {
+		return nil, nil, err
+	}
+	err = pty.InheritSize(out, master)
+	if err == nil {
+		// The real terminal already turns \n into \r\n.
+		_, err = term.MakeRaw(slave.Fd())
+	}
+	if err != nil {
+		_, _ = master.Close(), slave.Close()
+		return nil, nil, err
+	}
+	if master, err = Pollable(master); err != nil {
+		_ = slave.Close()
+		return nil, nil, err
+	}
+	return master, slave, nil
+}
+
+func relay(out, master, slave *os.File, w io.Writer) (finish func()) {
+	resized := make(chan os.Signal, 1)
+	signal.Notify(resized, syscall.SIGWINCH)
+	sized := make(chan struct{})
+	go func() {
+		defer close(sized)
+		for range resized {
+			if ws, err := unix.IoctlGetWinsize(int(out.Fd()), unix.TIOCGWINSZ); err == nil {
+				_ = unix.IoctlSetWinsize(int(slave.Fd()), unix.TIOCSWINSZ, ws)
+			}
+		}
+	}()
+	copied := make(chan struct{})
+	go func() {
+		defer close(copied)
+		// If the terminal is gone, closing the master makes the step's writes fail instead of block.
+		defer master.Close()
+		both := io.MultiWriter(out, w)
+		if _, err := io.Copy(both, master); errors.Is(err, os.ErrDeadlineExceeded) {
+			drain(both, master)
+		}
+	}()
+	return func() {
+		_ = master.SetReadDeadline(time.Now())
+		<-copied
+		signal.Stop(resized)
+		close(resized)
+		<-sized
+		// macOS drops unread output when the last slave closes, so close it after the drain.
+		_ = slave.Close()
+	}
+}
+
+// drain copies what the ended step left in the pty. It limits bytes and time spent reading, so a
+// grandchild that keeps writing cannot hold the step and a slow terminal does not lose output.
+func drain(w io.Writer, master *os.File) {
+	buf := make([]byte, 32*1024)
+	for bytesLeft, wait := 1<<20, time.Second; bytesLeft > 0 && wait > 0; {
+		start := time.Now()
+		_ = master.SetReadDeadline(start.Add(50 * time.Millisecond))
+		n, err := master.Read(buf)
+		wait -= time.Since(start)
+		bytesLeft -= n
+		if _, werr := w.Write(buf[:n]); err != nil || werr != nil {
+			return
+		}
+	}
+}
+
+// Pollable reopens a pty master so that read deadlines work on it. It always closes master.
+func Pollable(master *os.File) (*os.File, error) {
+	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	_ = master.Close()
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		_ = unix.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), master.Name()), nil
 }
 
 type Result struct {
@@ -304,11 +417,13 @@ func (r *Runner) step(ctx context.Context, i int, t Task, sink Sink) Result {
 		run = Direct
 	}
 	var tail *outputTail
+	finish := func() {}
 	if t.SkipSummary != nil && cmd.Stdout != nil {
 		tail = &outputTail{}
-		cmd.Stdout = io.MultiWriter(cmd.Stdout, tail)
+		finish = tee(cmd, tail)
 	}
 	err := run(ctx, cmd)
+	finish()
 	var ee *exec.ExitError
 	switch {
 	case err == nil:
@@ -323,8 +438,7 @@ func (r *Runner) step(ctx context.Context, i int, t Task, sink Sink) Result {
 		if status, ok := ee.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			res.Code, res.Err = 128+int(status.Signal()), ee
 		} else if res.Code == 1 && err == ee && tail != nil {
-			match := t.SkipSummary.Find(tail.lines())
-			res.SkipReport = strings.TrimSpace(string(match))
+			res.SkipReport = strings.TrimSpace(t.SkipSummary.FindString(tail.lines()))
 		}
 	default:
 		res.Code, res.Err = 127, err

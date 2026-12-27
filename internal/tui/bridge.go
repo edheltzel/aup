@@ -241,20 +241,12 @@ func (b *Bridge) pty(i int, cmd *exec.Cmd) error {
 }
 
 func pollableMaster(master *os.File, cmd *exec.Cmd) (*os.File, error) {
-	fd, err := unix.FcntlInt(master.Fd(), unix.F_DUPFD_CLOEXEC, 0)
-	master.Close()
-	if err == nil {
-		err = unix.SetNonblock(fd, true)
-		if err != nil {
-			unix.Close(fd)
-		}
-	}
+	f, err := runner.Pollable(master)
 	if err != nil {
 		_ = cmd.Cancel()
 		_ = cmd.Wait()
-		return nil, err
 	}
-	return os.NewFile(uintptr(fd), master.Name()), nil
+	return f, err
 }
 
 func drainPTY(f *os.File, cmd *exec.Cmd, log io.Writer, output func([]byte)) error {

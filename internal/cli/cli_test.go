@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/creack/pty"
 )
@@ -145,12 +147,12 @@ func TestGapSkipReport(t *testing.T) {
 		name, command, output, exit string
 		warn                        bool
 	}{
-		{"skips", provider, strings.Repeat("x", 512) + "\n" + totals, "1", true},
+		{"skips", provider, strings.Repeat("x", 2048) + "\n" + totals, "1", true},
 		{"only skips", provider, "0 updated, 0 adopted, 0 current, 1 skipped, 0 failed", "1", true},
 		{"real failures", provider, "6 updated, 0 adopted, 100 current, 147 skipped, 1 failed", "1", false},
 		{"missing summary", provider, "cannot read skills", "1", false},
 		{"no skips", provider, "0 updated, 0 adopted, 1 current, 0 skipped, 0 failed", "1", false},
-		{"partial line", provider, "error: " + strings.Repeat("9", 256) + totals, "1", false},
+		{"partial line", provider, "error: " + strings.Repeat("9", 1024) + totals, "1", false},
 		{"trailing error", provider, totals + "\nwrite failed", "1", false},
 		{"other exit", provider, totals, "2", false},
 		{"custom command", "binary = 'gap'\nargs = 'update --global'", totals, "1", false},
@@ -538,5 +540,84 @@ func TestModeSelection(t *testing.T) {
 	isTTY = func(v any) bool { return v != nil }
 	if useTUI(options{}, nil, &bytes.Buffer{}) {
 		t.Fatal("tui without a terminal on stdin")
+	}
+}
+
+func TestGapKeepsTerminalAndSkipReportWhenStdoutIsTTY(t *testing.T) {
+	const totals = "0 updated, 0 adopted, 0 current, 3 skipped, 0 failed"
+	real := isTTY
+	for _, tc := range []struct {
+		name, script string
+		code         int
+		readAfter    time.Duration
+	}{
+		{name: "styled summary", script: `printf '\033[1m` + totals + `\033[0m\n'`},
+		{name: "carriage returns", script: `printf '` + totals + `\r\n'`},
+		{name: "slow terminal", script: `i=0; while [ $i -lt 400 ]; do echo "line $i of the skill list"; i=$((i+1)); done; echo '` + totals + `'`, readAfter: 300 * time.Millisecond},
+		{name: "background child", script: `sleep 5 2>/dev/null & echo '` + totals + `'`},
+		{name: "resize", script: `exec 3>&1; i=0; until [ "$(stty size <&3)" = '40 120' ]; do i=$((i+1)); [ $i -lt 60 ] || exit 8; sleep 0.05; done; echo '` + totals + `'`},
+		{name: "summary inside a title sequence", script: `printf '\033]0;'; printf '%02000d' 0; printf '\n` + totals + `\n\033\\'`, code: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			isTTY = real
+			fake(t, e.bin, "gap", "test -t 1 && test -t 2 || { echo 'gap: not a terminal'; exit 9; }\n"+tc.script+"\nexit 1")
+			ptmx, tty, err := pty.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ptmx.Close()
+			defer tty.Close()
+			var out bytes.Buffer
+			copied := make(chan struct{})
+			go func() { time.Sleep(tc.readAfter); io.Copy(&out, ptmx); close(copied) }()
+			stop, stopped := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(stopped)
+				for tc.name == "resize" {
+					select {
+					case <-stop:
+						return
+					case <-time.After(100 * time.Millisecond):
+						_ = pty.Setsize(tty, &pty.Winsize{Rows: 40, Cols: 120})
+						_ = syscall.Kill(os.Getpid(), syscall.SIGWINCH)
+					}
+				}
+			}()
+			cfg := manifest(t, "[[step]]\nlabel = 'Skills'\ncolor = 'A9B4D0'\nskills_provider = 'gap'\n")
+			start := time.Now()
+			code := Run(context.Background(), []string{"--plain", "--config", cfg}, strings.NewReader(""), tty, tty)
+			took := time.Since(start)
+			close(stop)
+			<-stopped
+			time.Sleep(tc.readAfter)
+			tty.Close()
+			<-copied
+			text := out.String()
+			if code != tc.code || took > 4*time.Second || strings.Contains(text, "not a terminal") ||
+				tc.name == "styled summary" && strings.Contains(text, "\r\r\n") ||
+				!strings.Contains(text, "3 skipped, 0 failed") {
+				t.Fatalf("code=%d took=%s out=%q", code, took, text)
+			}
+		})
+	}
+}
+
+func TestGapStopsWhenTheTerminalDisconnects(t *testing.T) {
+	real := isTTY
+	e := setup(t)
+	isTTY = real
+	fake(t, e.bin, "gap", `i=0; while [ $i -lt 4000 ]; do echo "line $i of the skill list" || exit 7; i=$((i+1)); done`)
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	go func() { io.CopyN(io.Discard, ptmx, 1000); ptmx.Close() }()
+	cfg := manifest(t, "[[step]]\nlabel = 'Skills'\ncolor = 'A9B4D0'\nskills_provider = 'gap'\ntimeout = '8s'\n")
+	start := time.Now()
+	code := Run(context.Background(), []string{"--plain", "--config", cfg}, strings.NewReader(""), tty, tty)
+	if took := time.Since(start); code != 1 || took > 5*time.Second {
+		t.Fatalf("code=%d took=%s", code, took)
 	}
 }
