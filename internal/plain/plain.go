@@ -124,6 +124,8 @@ func (p *Printer) reportLine(t runner.Task, r runner.Result) string {
 	switch {
 	case r.Skipped:
 		mark, code = "·", markSkipped
+	case r.Outcome() == runner.OutcomeWithSkips:
+		mark, code = "!", markCurrent
 	case r.Outcome() == runner.OutcomeUpdated || r.Outcome() == runner.OutcomeRan:
 		mark, code = "✓", markUpdated
 	case r.Outcome() == runner.OutcomeCurrent:
@@ -145,6 +147,8 @@ func (p *Printer) detail(r runner.Result) string {
 	switch r.Outcome() {
 	case runner.OutcomeFailed:
 		body = fmt.Sprintf(" update failed (exit %d).", r.Code)
+	case runner.OutcomeWithSkips:
+		body = ": " + r.SkipReport + "."
 	case runner.OutcomeUpdated:
 		body = fmt.Sprintf(" updated from %s to %s.", p.version(r.Before), p.version(r.After))
 	case runner.OutcomeCurrent:
@@ -166,9 +170,15 @@ func (p *Printer) version(v string) string {
 
 func (p *Printer) Finish(plan runner.Plan, s runner.Summary, failed int, dry bool) {
 	var report []string
-	if !dry {
+	format := "%d updated, %d failed, %d skipped.\n"
+	if dry {
+		format = "%d would run, %d failed, %d skipped.\n"
+	} else {
 		for i, t := range plan.Tasks {
 			report = append(report, p.reportLine(t, s.Results[i]))
+			if s.Results[i].SkipReport != "" {
+				format = "Steps: %d completed, %d failed, %d skipped.\n"
+			}
 		}
 	}
 	missing := plan.Skipped()
@@ -181,11 +191,7 @@ func (p *Printer) Finish(plan runner.Plan, s runner.Summary, failed int, dry boo
 			fmt.Fprint(p.Out, p.reportLine(runner.Task{Step: config.Step{Label: label}}, runner.Result{Skipped: true}))
 		}
 	}
-	verb := "updated"
-	if dry {
-		verb = "would run"
-	}
-	summary := fmt.Sprintf("%d %s, %d failed, %d skipped.\n", s.Done, verb, failed, s.Skipped)
+	summary := fmt.Sprintf(format, s.Done, failed, s.Skipped)
 	fmt.Fprintln(p.Out)
 	if failed > 0 {
 		fmt.Fprint(p.Out, p.Paint("31", summary))

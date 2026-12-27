@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -153,6 +155,27 @@ func probeVersion(ctx context.Context, bin string) string {
 	return string(versionRe.Find(out))
 }
 
+const tailLimit = 256
+
+type outputTail struct{ buf bytes.Buffer }
+
+func (w *outputTail) Write(p []byte) (int, error) {
+	n := len(p)
+	if excess := w.buf.Len() + n - tailLimit; excess > 0 {
+		w.buf.Next(excess)
+	}
+	w.buf.Write(p[max(0, n-tailLimit):])
+	return n, nil
+}
+
+func (w *outputTail) lines() []byte {
+	data := w.buf.Bytes()
+	if len(data) == tailLimit {
+		_, data, _ = bytes.Cut(data, []byte{'\n'})
+	}
+	return data
+}
+
 type Result struct {
 	Code          int
 	Err           error
@@ -160,9 +183,12 @@ type Result struct {
 	Dry           bool
 	Cancelled     bool
 	Skipped       bool
+	SkipReport    string
 }
 
-func (r Result) OK() bool { return r.Code == 0 && r.Err == nil && !r.Cancelled }
+func (r Result) OK() bool {
+	return r.Err == nil && !r.Cancelled && (r.Code == 0 || r.Code == 1 && r.SkipReport != "")
+}
 
 type Outcome int
 
@@ -172,12 +198,15 @@ const (
 	OutcomeCurrent
 	OutcomeFailed
 	OutcomeSkipped
+	OutcomeWithSkips
 )
 
 func (r Result) Outcome() Outcome {
 	switch {
 	case !r.OK():
 		return OutcomeFailed
+	case r.SkipReport != "":
+		return OutcomeWithSkips
 	case r.Before == "" || r.After == "":
 		return OutcomeRan
 	case r.Before == r.After:
@@ -191,6 +220,8 @@ func (r Result) Change(label string) string {
 	switch r.Outcome() {
 	case OutcomeFailed:
 		return fmt.Sprintf("%s update failed (exit %d).", label, r.Code)
+	case OutcomeWithSkips:
+		return label + ": " + r.SkipReport + "."
 	case OutcomeUpdated:
 		return fmt.Sprintf("%s updated from v%s to v%s.", label, r.Before, r.After)
 	case OutcomeCurrent:
@@ -272,6 +303,11 @@ func (r *Runner) step(ctx context.Context, i int, t Task, sink Sink) Result {
 	if run == nil {
 		run = Direct
 	}
+	var tail *outputTail
+	if t.SkipSummary != nil && cmd.Stdout != nil {
+		tail = &outputTail{}
+		cmd.Stdout = io.MultiWriter(cmd.Stdout, tail)
+	}
 	err := run(ctx, cmd)
 	var ee *exec.ExitError
 	switch {
@@ -286,6 +322,9 @@ func (r *Runner) step(ctx context.Context, i int, t Task, sink Sink) Result {
 		res.Code = ee.ExitCode()
 		if status, ok := ee.Sys().(syscall.WaitStatus); ok && status.Signaled() {
 			res.Code, res.Err = 128+int(status.Signal()), ee
+		} else if res.Code == 1 && err == ee && tail != nil {
+			match := t.SkipSummary.Find(tail.lines())
+			res.SkipReport = strings.TrimSpace(string(match))
 		}
 	default:
 		res.Code, res.Err = 127, err

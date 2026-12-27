@@ -138,6 +138,51 @@ func TestSkillsProviderCommands(t *testing.T) {
 	}
 }
 
+func TestGapSkipReport(t *testing.T) {
+	const provider = "skills_provider = 'gap'"
+	const totals = "6 updated, 0 adopted, 100 current, 147 skipped, 0 failed"
+	for _, tc := range []struct {
+		name, command, output, exit string
+		warn                        bool
+	}{
+		{"skips", provider, strings.Repeat("x", 512) + "\n" + totals, "1", true},
+		{"only skips", provider, "0 updated, 0 adopted, 0 current, 1 skipped, 0 failed", "1", true},
+		{"real failures", provider, "6 updated, 0 adopted, 100 current, 147 skipped, 1 failed", "1", false},
+		{"missing summary", provider, "cannot read skills", "1", false},
+		{"no skips", provider, "0 updated, 0 adopted, 1 current, 0 skipped, 0 failed", "1", false},
+		{"partial line", provider, "error: " + strings.Repeat("9", 256) + totals, "1", false},
+		{"trailing error", provider, totals + "\nwrite failed", "1", false},
+		{"other exit", provider, totals, "2", false},
+		{"custom command", "binary = 'gap'\nargs = 'update --global'", totals, "1", false},
+		{"other provider", "skills_provider = 'skills.sh'", totals, "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			for _, bin := range []string{"gap", "npx"} {
+				fake(t, e.bin, bin, "echo '"+tc.output+"'\nexit "+tc.exit)
+			}
+			cfg := manifest(t, "[[step]]\nlabel = 'Tools'\ncolor = 'A9B4D0'\n"+tc.command+"\n")
+			out, code := aup(t, "--config", cfg)
+			log, err := os.ReadFile(filepath.Join(e.home, ".local/state/aup/last.log"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, text := range []string{out, string(log)} {
+				_, report, _ := strings.Cut(text, "Update report")
+				if tc.warn {
+					lines := strings.Split(tc.output, "\n")
+					if code != 0 || !strings.Contains(report, "Tools: "+lines[len(lines)-1]) ||
+						!strings.Contains(report, "Steps: 1 completed, 0 failed, 0 skipped.") {
+						t.Fatalf("code=%d report=%s", code, report)
+					}
+				} else if code != 1 || !strings.Contains(report, "Tools update failed (exit "+tc.exit+").") {
+					t.Fatalf("code=%d report=%s", code, report)
+				}
+			}
+		})
+	}
+}
+
 func TestMissingGapDoesNotFallBackToSkillsSH(t *testing.T) {
 	e := setup(t)
 	t.Setenv("PATH", e.bin)

@@ -68,7 +68,9 @@ Looked up in this order: `--config`, `$AUP_CONFIG`, `$XDG_CONFIG_HOME/aup/config
 
 To switch an existing Skills step to GAP, keep its label and colour and replace the command fields with `skills_provider = "gap"`. Aup skips the step if `gap` is missing. It never switches providers or uses the updater's version to judge whether skills changed.
 
-Use `aup --only Skills --dry-run` to see the command without running it. To preview the skill changes themselves, run `gap update --global --dry-run`. GAP keeps each skill's original manager and can return a failure if it skips an installation.
+Use `aup --only Skills --dry-run` to see the command without running it. To preview the skill changes themselves, run `gap update --global --dry-run`. GAP keeps each skill's original manager.
+
+GAP exits 1 for skips as well as failures. With `skills_provider = "gap"`, aup reports a warning and shows the skill counts when GAP's final summary confirms skips and zero failures. The step counts as completed. If the summary is missing or unclear, the nonzero exit still fails the step. Custom commands keep their normal exit handling.
 
 Top-level settings for the TUI summary:
 

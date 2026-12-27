@@ -248,7 +248,7 @@ func script(t *testing.T, body string) string {
 
 func bridge(rec *recorder, log *bytes.Buffer) *Bridge {
 	out := &plain.Stripper{W: log}
-	return &Bridge{Program: rec, Log: &plain.Printer{Out: out, ErrOut: out, ChildOut: out, ChildErr: out}, LogOut: out, Size: &Size{}}
+	return &Bridge{Program: rec, Log: &plain.Printer{Out: out, ErrOut: out, ChildOut: out, ChildErr: out}, Size: &Size{}}
 }
 
 func TestBridgeRunsStepOnPTYAndLogsPlainText(t *testing.T) {

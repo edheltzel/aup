@@ -90,6 +90,7 @@ type Model struct {
 	rows                           []row
 	failureOutput                  []string
 	review                         bool
+	withSkips                      bool
 	tasks                          int
 	sel, current                   int
 	follow, done, quitting, asking bool
@@ -182,6 +183,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		r.out.Close()
 		r.result, r.ended = msg.Result, m.opts.Now()
 		r.status = succeeded
+		if r.result.SkipReport != "" {
+			m.withSkips = true
+		}
 		if !msg.Result.OK() {
 			r.status = failed
 			if !r.result.Cancelled && r.result.Err == nil {
@@ -548,6 +552,8 @@ func (m *Model) mark(r row) (string, string) {
 	case succeeded:
 		note := ""
 		switch r.result.Outcome() {
+		case runner.OutcomeWithSkips:
+			return warn.Render("!"), warn.Render("with skips")
 		case runner.OutcomeUpdated:
 			note = r.result.Before + "\u2192" + r.result.After
 		case runner.OutcomeCurrent:
@@ -600,6 +606,9 @@ func (m *Model) report() string {
 		switch r.status {
 		case succeeded:
 			switch r.result.Outcome() {
+			case runner.OutcomeWithSkips:
+				res = warn.Render("with skips")
+				details = append(details, warn.Render(r.result.Change(r.label)))
 			case runner.OutcomeUpdated:
 				res = okStyle.Render("updated")
 				ver = chip(r.result.Before) + " \u2192 " + chip(r.result.After)
@@ -631,7 +640,11 @@ func (m *Model) report() string {
 }
 
 func (m *Model) summary(ok, bad, skip int) string {
-	line := fmt.Sprintf("%d updated, %d failed, %d skipped.", ok, bad, skip)
+	format := "%d updated, %d failed, %d skipped."
+	if m.withSkips {
+		format = "Steps: %d completed, %d failed, %d skipped."
+	}
+	line := fmt.Sprintf(format, ok, bad, skip)
 	if bad > 0 {
 		line = badStyle.Render(line)
 	}
