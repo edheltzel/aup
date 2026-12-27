@@ -88,7 +88,6 @@ type Sender interface{ Send(tea.Msg) }
 type Bridge struct {
 	Program Sender
 	Log     runner.Sink
-	LogOut  io.Writer
 	Size    *Size
 
 	mu   sync.Mutex
@@ -192,7 +191,7 @@ func (b *Bridge) setInput(f *inbox) {
 func (b *Bridge) interactive(ctx context.Context, cmd *exec.Cmd) error {
 	start := make(chan struct{})
 	ch := make(chan error, 1)
-	b.Program.Send(&execMsg{cmd: cmd, log: b.LogOut, start: start, result: ch})
+	b.Program.Send(&execMsg{cmd: cmd, log: cmd.Stdout, start: start, result: ch})
 	select {
 	case err := <-ch:
 		return err
@@ -211,6 +210,7 @@ func cancelGroup(cmd *exec.Cmd) {
 }
 
 func (b *Bridge) pty(i int, cmd *exec.Cmd) error {
+	log := cmd.Stdout
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil
 	size := &pty.Winsize{Rows: 24, Cols: 80}
 	if b.Size != nil {
@@ -235,7 +235,7 @@ func (b *Bridge) pty(i int, cmd *exec.Cmd) error {
 		b.setInput(nil)
 		close(in.stop)
 	}()
-	return drainPTY(f, cmd, b.LogOut, func(p []byte) {
+	return drainPTY(f, cmd, log, func(p []byte) {
 		b.Program.Send(OutputMsg{I: i, Data: append([]byte(nil), p...), Rows: int(size.Rows), Cols: int(size.Cols)})
 	})
 }

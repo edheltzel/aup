@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type Step struct {
 	Interactive bool
 	Env         map[string]string
 	Timeout     time.Duration
+	SkipSummary *regexp.Regexp
 }
 
 type Config struct {
@@ -41,6 +43,9 @@ type RowError struct {
 func (e RowError) Error() string { return fmt.Sprintf("%s %d: %s", e.Table, e.Row, e.Msg) }
 
 var tables = []string{"step", "harness"}
+
+// GAP exits 1 for both skipped installations and failed updates.
+var gapSkips = regexp.MustCompile(`(?m)^\d+ updated, \d+ adopted, \d+ current, [1-9]\d* skipped, 0 failed\r?\n\z`)
 
 func Path(flag, home string) string {
 	if flag != "" {
@@ -119,6 +124,7 @@ func parse(row map[string]any) (Step, string) {
 		case "gap":
 			s.Binary = "gap"
 			s.Args = []string{"update", "--global"}
+			s.SkipSummary = gapSkips
 		case "skills.sh":
 			s.Binary = "npx"
 			s.Args = []string{"skills", "update", "--global"}

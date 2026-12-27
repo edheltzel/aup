@@ -54,6 +54,7 @@ func TestTUIRunEndToEnd(t *testing.T) {
 	}
 	write(filepath.Join(tools, "aup-good"), "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'good 2.0.0'; exit; fi\ntest -t 1 && echo good-on-a-tty\n", 0o755)
 	write(filepath.Join(tools, "aup-bad"), "#!/bin/sh\necho bad-output; exit 5\n", 0o755)
+	write(filepath.Join(tools, "gap"), "#!/bin/sh\necho '6 updated, 0 adopted, 100 current, 147 skipped, 0 failed'\nexit 1\n", 0o755)
 	write(filepath.Join(tools, "aup-wrapper"), `#!/bin/sh
 sh -c 'echo reader-ready; read answer </dev/tty' &
 echo $! > "$HOME/reader.pid"
@@ -105,6 +106,11 @@ color = "FF6B8B"
 binary = "aup-ask"
 interactive = true
 timeout = "5s"
+
+[[step]]
+label = "Skills"
+color = "A9B4D0"
+skills_provider = "gap"
 `, 0o644)
 
 	cmd := exec.Command(bin, "--config", cfg)
@@ -147,7 +153,11 @@ timeout = "5s"
 		t.Fatal(err)
 	}
 	wait("failed, 1 skipped.")
-	for _, want := range []string{"1 updated, 4 failed, 1 skipped.", "step 4: timeout must be a duration", "bad-output", "Wrapper: timed out after 500ms", "Prompt last output: registry rejected upgrade"} {
+	for _, want := range []string{
+		"Steps: 2 completed, 4 failed, 1 skipped.", "Skills: 6 updated, 0 adopted, 100 current, 147 skipped, 0 failed.",
+		"with skips", "step 4: timeout must be a duration", "bad-output",
+		"Wrapper: timed out after 500ms", "Prompt last output: registry rejected upgrade",
+	} {
 		if !strings.Contains(ansi.Strip(out.String()), want) {
 			t.Errorf("summary missing %q", want)
 		}
@@ -174,7 +184,10 @@ timeout = "5s"
 	if strings.Contains(string(log), "confirm-test") {
 		t.Fatal("log captured interactive input")
 	}
-	for _, want := range []string{"good-on-a-tty", "bad-output", "Bad update failed (exit 5).", "1 updated, 4 failed, 1 skipped.", "registry rejected upgrade"} {
+	for _, want := range []string{
+		"good-on-a-tty", "bad-output", "Bad update failed (exit 5).", "registry rejected upgrade",
+		"Steps: 2 completed, 4 failed, 1 skipped.", "Skills: 6 updated, 0 adopted, 100 current, 147 skipped, 0 failed.",
+	} {
 		if !strings.Contains(string(log), want) {
 			t.Fatalf("%q missing from log %q", want, log)
 		}

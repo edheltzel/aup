@@ -190,7 +190,7 @@ func runTUI(ctx context.Context, o options, cfg config.Config, plan runner.Plan,
 	ctx, abort := context.WithCancel(ctx)
 	defer abort()
 	size := &tui.Size{}
-	bridge := &tui.Bridge{Log: logger, LogOut: logOut, Size: size}
+	bridge := &tui.Bridge{Log: logger, Size: size}
 	model := tui.New(plan, tui.Options{
 		CancelStep: bridge.CancelStep, Abort: abort, Input: bridge.Input, Size: size,
 		LogPath: tilde(logPath), AutoClose: cfg.AutoClose, CloseAfter: cfg.CloseAfter, Bad: bad,
