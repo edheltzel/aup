@@ -241,19 +241,11 @@ func relay(out, master, slave *os.File, w io.Writer) (finish func()) {
 	copied := make(chan struct{})
 	go func() {
 		defer close(copied)
+		// If the terminal is gone, closing the master makes the step's writes fail instead of block.
+		defer master.Close()
 		both := io.MultiWriter(out, w)
-		if _, err := io.Copy(both, master); !errors.Is(err, os.ErrDeadlineExceeded) {
-			return
-		}
-		// The step ended. Read what is still queued, but do not follow a grandchild that keeps writing.
-		buf := make([]byte, 32*1024)
-		for end := time.Now().Add(time.Second); time.Now().Before(end); {
-			_ = master.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
-			n, err := master.Read(buf)
-			_, _ = both.Write(buf[:n])
-			if err != nil {
-				return
-			}
+		if _, err := io.Copy(both, master); errors.Is(err, os.ErrDeadlineExceeded) {
+			drain(both, master)
 		}
 	}()
 	return func() {
@@ -263,7 +255,23 @@ func relay(out, master, slave *os.File, w io.Writer) (finish func()) {
 		close(resized)
 		<-sized
 		// macOS drops unread output when the last slave closes, so close it after the drain.
-		_, _ = slave.Close(), master.Close()
+		_ = slave.Close()
+	}
+}
+
+// drain copies what the ended step left in the pty. It limits bytes and time spent reading, so a
+// grandchild that keeps writing cannot hold the step and a slow terminal does not lose output.
+func drain(w io.Writer, master *os.File) {
+	buf := make([]byte, 32*1024)
+	for bytesLeft, wait := 1<<20, time.Second; bytesLeft > 0 && wait > 0; {
+		start := time.Now()
+		_ = master.SetReadDeadline(start.Add(50 * time.Millisecond))
+		n, err := master.Read(buf)
+		wait -= time.Since(start)
+		bytesLeft -= n
+		if _, werr := w.Write(buf[:n]); err != nil || werr != nil {
+			return
+		}
 	}
 }
 

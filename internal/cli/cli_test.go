@@ -602,3 +602,22 @@ func TestGapKeepsTerminalAndSkipReportWhenStdoutIsTTY(t *testing.T) {
 		})
 	}
 }
+
+func TestGapStopsWhenTheTerminalDisconnects(t *testing.T) {
+	real := isTTY
+	e := setup(t)
+	isTTY = real
+	fake(t, e.bin, "gap", `i=0; while [ $i -lt 4000 ]; do echo "line $i of the skill list" || exit 7; i=$((i+1)); done`)
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tty.Close()
+	go func() { io.CopyN(io.Discard, ptmx, 1000); ptmx.Close() }()
+	cfg := manifest(t, "[[step]]\nlabel = 'Skills'\ncolor = 'A9B4D0'\nskills_provider = 'gap'\ntimeout = '8s'\n")
+	start := time.Now()
+	code := Run(context.Background(), []string{"--plain", "--config", cfg}, strings.NewReader(""), tty, tty)
+	if took := time.Since(start); code != 1 || took > 5*time.Second {
+		t.Fatalf("code=%d took=%s", code, took)
+	}
+}
