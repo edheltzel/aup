@@ -309,6 +309,23 @@ func TestBridgeAnswersYesToEveryPrompt(t *testing.T) {
 	}
 }
 
+func TestYeserAnswersAQuestionOnceUntilTheNextLine(t *testing.T) {
+	var y yeser
+	if got := string(y.reply([]byte("Run it? [y/N] "))); got != "y\r" {
+		t.Fatalf("first=%q", got)
+	}
+	if y.reply([]byte("\rRun it? [y/N] ")) != nil {
+		t.Fatal("reprinted prompt was answered again")
+	}
+	var note yeser
+	if note.reply([]byte("Keys: [y/n]")) != nil {
+		t.Fatal("a non-question ending in [y/n] was answered")
+	}
+	if got := string(y.reply([]byte("\nSync recall? [Y/n/q] "))); got != "y\r" {
+		t.Fatalf("second=%q", got)
+	}
+}
+
 func TestKeysGoToTheStepOnlyWhenItIsShown(t *testing.T) {
 	var got []string
 	m := New(fixedPlan(), Options{Input: func(p []byte) { got = append(got, string(p)) }})

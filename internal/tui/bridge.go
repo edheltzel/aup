@@ -21,33 +21,33 @@ import (
 	"github.com/edheltzel/aup/internal/runner"
 )
 
-// A step on the TUI pty sees a terminal, so a line prompt waits. Answer yes, once per distinct prompt, including a later item.
-var confirmRe = regexp.MustCompile(`(?i)(?:\[[yn]/[yn](?:/q)?\]|\(y/n\))\s*$`)
+// A step on the TUI pty sees a terminal, so a line prompt waits. Answer yes once, and not again until the next line.
+// ponytail: line readers only. A read -n1 keeps the extra CR and would answer the next prompt with its default.
+var confirmRe = regexp.MustCompile(`(?i)(?:\[[yn]/[yn](?:/q)?\]|\([yn]/[yn]\)\??)\s*$`)
 var csiRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
 
 type yeser struct {
 	tail []byte
-	sent string
+	hold bool
 }
 
 func (y *yeser) reply(p []byte) []byte {
 	y.tail = append(y.tail, p...)
 	if i := bytes.LastIndexByte(y.tail, '\n'); i >= 0 {
 		y.tail = append([]byte(nil), y.tail[i+1:]...)
+		y.hold = false
 	}
 	if len(y.tail) > 512 {
 		y.tail = append([]byte(nil), y.tail[len(y.tail)-512:]...)
 	}
-	plain := bytes.ReplaceAll(y.tail, []byte("\r"), nil)
-	plain = csiRe.ReplaceAll(plain, nil)
+	if y.hold || !bytes.Contains(y.tail, []byte{'?'}) {
+		return nil
+	}
+	plain := csiRe.ReplaceAll(bytes.ReplaceAll(y.tail, []byte("\r"), nil), nil)
 	if !confirmRe.Match(plain) {
-		y.sent = ""
 		return nil
 	}
-	if y.sent == string(plain) {
-		return nil
-	}
-	y.sent = string(plain)
+	y.hold = true
 	return []byte("y\r")
 }
 
