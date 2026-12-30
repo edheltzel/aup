@@ -40,11 +40,12 @@ func (y *yeser) reply(p []byte) []byte {
 	if len(y.tail) > 512 {
 		y.tail = append([]byte(nil), y.tail[len(y.tail)-512:]...)
 	}
-	if y.hold || !bytes.Contains(y.tail, []byte{'?'}) {
+	if y.hold {
 		return nil
 	}
-	plain := csiRe.ReplaceAll(bytes.ReplaceAll(y.tail, []byte("\r"), nil), nil)
-	if !confirmRe.Match(plain) {
+	plain := csiRe.ReplaceAll(y.tail, nil)
+	plain = plain[bytes.LastIndexByte(plain, '\r')+1:]
+	if !bytes.Contains(plain, []byte{'?'}) || !confirmRe.Match(plain) {
 		return nil
 	}
 	y.hold = true

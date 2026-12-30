@@ -321,6 +321,12 @@ func TestYeserAnswersAQuestionOnceUntilTheNextLine(t *testing.T) {
 	if note.reply([]byte("Keys: [y/n]")) != nil {
 		t.Fatal("a non-question ending in [y/n] was answered")
 	}
+	if note.reply([]byte("\x1b[?25lKeys: [y/n]")) != nil {
+		t.Fatal("a cursor-hide sequence was read as a question")
+	}
+	if note.reply([]byte("Checking?\rKeys: [y/n]")) != nil {
+		t.Fatal("an overwritten question was still answered")
+	}
 	if got := string(y.reply([]byte("\nSync recall? [Y/n/q] "))); got != "y\r" {
 		t.Fatalf("second=%q", got)
 	}
