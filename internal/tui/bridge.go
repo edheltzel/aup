@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +20,36 @@ import (
 
 	"github.com/edheltzel/aup/internal/runner"
 )
+
+// A step on the TUI pty sees a terminal, so a line prompt waits. Answer yes, once per distinct prompt, including a later item.
+var confirmRe = regexp.MustCompile(`(?i)(?:\[[yn]/[yn](?:/q)?\]|\(y/n\))\s*$`)
+var csiRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+
+type yeser struct {
+	tail []byte
+	sent string
+}
+
+func (y *yeser) reply(p []byte) []byte {
+	y.tail = append(y.tail, p...)
+	if i := bytes.LastIndexByte(y.tail, '\n'); i >= 0 {
+		y.tail = append([]byte(nil), y.tail[i+1:]...)
+	}
+	if len(y.tail) > 512 {
+		y.tail = append([]byte(nil), y.tail[len(y.tail)-512:]...)
+	}
+	plain := bytes.ReplaceAll(y.tail, []byte("\r"), nil)
+	plain = csiRe.ReplaceAll(plain, nil)
+	if !confirmRe.Match(plain) {
+		y.sent = ""
+		return nil
+	}
+	if y.sent == string(plain) {
+		return nil
+	}
+	y.sent = string(plain)
+	return []byte("y\r")
+}
 
 type execMsg struct {
 	cmd    *exec.Cmd
@@ -235,7 +267,11 @@ func (b *Bridge) pty(i int, cmd *exec.Cmd) error {
 		b.setInput(nil)
 		close(in.stop)
 	}()
+	var auto yeser
 	return drainPTY(f, cmd, log, func(p []byte) {
+		if ans := auto.reply(p); ans != nil {
+			in.put(ans)
+		}
 		b.Program.Send(OutputMsg{I: i, Data: append([]byte(nil), p...), Rows: int(size.Rows), Cols: int(size.Cols)})
 	})
 }

@@ -45,7 +45,7 @@ aup --dry-run       # show what would run
 aup --config path   # another config file
 ```
 
-TUI keys: `j`/`k` select a step, `f` follow the running step, other keys such as `y`, `n` and `enter` go to the running step when it is shown so it can answer a prompt, `esc` ask whether to cancel the running step or stop the whole run, `ctrl+c` cancel the running step, `q` stop and quit, `enter` close the summary.
+TUI keys: `j`/`k` select a step, `f` follow the running step, other keys such as `y`, `n` and `enter` go to the running step when it is shown so it can answer a prompt. A `[y/N]` or `[Y/n/q]` line is answered yes, once per item, so a step does not sit waiting. `esc` asks whether to cancel the running step or stop the whole run, `ctrl+c` cancels the running step, `q` stops and quits, `enter` closes the summary.
 
 Use Page Up and Page Down to scroll a long summary. Failed steps show the error or the last nonblank line of terminal output. Press Tab to review the first failed step, `j`/`k` to switch steps, and Tab to return to the summary. Check `~/.local/state/aup/last.log` for the full log.
 
