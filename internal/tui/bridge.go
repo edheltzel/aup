@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
 	"sync"
 	"syscall"
 	"time"
@@ -18,6 +20,37 @@ import (
 
 	"github.com/edheltzel/aup/internal/runner"
 )
+
+// A step on the TUI pty sees a terminal, so a line prompt waits. Answer yes once, and not again until the next line.
+// ponytail: line readers only. A read -n1 keeps the extra CR and would answer the next prompt with its default.
+var confirmRe = regexp.MustCompile(`(?i)(?:\[[yn]/[yn](?:/q)?\]|\([yn]/[yn]\)\??)\s*$`)
+var csiRe = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+
+type yeser struct {
+	tail []byte
+	hold bool
+}
+
+func (y *yeser) reply(p []byte) []byte {
+	y.tail = append(y.tail, p...)
+	if i := bytes.LastIndexByte(y.tail, '\n'); i >= 0 {
+		y.tail = append([]byte(nil), y.tail[i+1:]...)
+		y.hold = false
+	}
+	if len(y.tail) > 512 {
+		y.tail = append([]byte(nil), y.tail[len(y.tail)-512:]...)
+	}
+	if y.hold {
+		return nil
+	}
+	plain := csiRe.ReplaceAll(y.tail, nil)
+	plain = plain[bytes.LastIndexByte(plain, '\r')+1:]
+	if !bytes.Contains(plain, []byte{'?'}) || !confirmRe.Match(plain) {
+		return nil
+	}
+	y.hold = true
+	return []byte("y\r")
+}
 
 type execMsg struct {
 	cmd    *exec.Cmd
@@ -235,7 +268,11 @@ func (b *Bridge) pty(i int, cmd *exec.Cmd) error {
 		b.setInput(nil)
 		close(in.stop)
 	}()
+	var auto yeser
 	return drainPTY(f, cmd, log, func(p []byte) {
+		if ans := auto.reply(p); ans != nil {
+			in.put(ans)
+		}
 		b.Program.Send(OutputMsg{I: i, Data: append([]byte(nil), p...), Rows: int(size.Rows), Cols: int(size.Cols)})
 	})
 }

@@ -265,14 +265,14 @@ func TestBridgeRunsStepOnPTYAndLogsPlainText(t *testing.T) {
 }
 
 func TestBridgeAnswersAStepPrompt(t *testing.T) {
-	path := script(t, "printf 'Run it? [y/N] '; read a; echo got-$a")
+	path := script(t, "printf 'Name? '; read a; echo got-$a")
 	plan := runner.Plan{Tasks: []runner.Task{{Step: config.Step{Label: "Ask", Version: "-"}, Path: path}}}
 	rec, log := &recorder{}, &bytes.Buffer{}
 	b := bridge(rec, log)
 	m := New(plan, Options{Input: b.Input})
 	step(m, StartedMsg{I: 0})
 	go func() {
-		for !strings.Contains(rec.output(0), "[y/N]") {
+		for !strings.Contains(rec.output(0), "Name?") {
 			time.Sleep(10 * time.Millisecond)
 		}
 		m.key(tea.KeyPressMsg{Code: 'y', Text: "y"})
@@ -288,6 +288,47 @@ func TestBridgeAnswersAStepPrompt(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		b.CancelStep()
 		t.Fatalf("step stayed blocked on its prompt: %q", rec.output(0))
+	}
+}
+
+func TestBridgeAnswersYesToEveryPrompt(t *testing.T) {
+	path := script(t, "printf 'Run it? [y/N] '; read a; printf 'Sync recall? [Y/n/q] '; read b; echo got-$a-$b")
+	plan := runner.Plan{Tasks: []runner.Task{{Step: config.Step{Label: "Ask", Version: "-"}, Path: path}}}
+	rec := &recorder{}
+	b := bridge(rec, &bytes.Buffer{})
+	done := make(chan runner.Summary, 1)
+	go func() { done <- (&runner.Runner{}).Run(context.Background(), plan, b) }()
+	select {
+	case s := <-done:
+		if s.Failed != 0 || !strings.Contains(rec.output(0), "got-y-y") {
+			t.Fatalf("summary=%+v output=%q", s, rec.output(0))
+		}
+	case <-time.After(10 * time.Second):
+		b.CancelStep()
+		t.Fatalf("step stayed blocked on its prompt: %q", rec.output(0))
+	}
+}
+
+func TestYeserAnswersAQuestionOnceUntilTheNextLine(t *testing.T) {
+	var y yeser
+	if got := string(y.reply([]byte("Run it? [y/N] "))); got != "y\r" {
+		t.Fatalf("first=%q", got)
+	}
+	if y.reply([]byte("\rRun it? [y/N] ")) != nil {
+		t.Fatal("reprinted prompt was answered again")
+	}
+	var note yeser
+	if note.reply([]byte("Keys: [y/n]")) != nil {
+		t.Fatal("a non-question ending in [y/n] was answered")
+	}
+	if note.reply([]byte("\x1b[?25lKeys: [y/n]")) != nil {
+		t.Fatal("a cursor-hide sequence was read as a question")
+	}
+	if note.reply([]byte("Checking?\rKeys: [y/n]")) != nil {
+		t.Fatal("an overwritten question was still answered")
+	}
+	if got := string(y.reply([]byte("\nSync recall? [Y/n/q] "))); got != "y\r" {
+		t.Fatalf("second=%q", got)
 	}
 }
 
